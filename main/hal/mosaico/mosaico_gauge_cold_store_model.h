@@ -1,102 +1,116 @@
 #pragma once
 #include "mosaico_nand_store_model.h"
-#include <limits>
+#include "mosaico_gauge_contrast_model.h"
+#include <cstring>
 
-// Storage ONLY. A reviewed protocol Policy must classify every state and
-// transition. This codec neither authorizes gauge I/O nor changes GCT1.
-namespace mosaico_gauge_cold_store {
-namespace nand=MosaicoNandStore::Model;
-using Page=nand::Page;
-inline constexpr uint32_t PageBase=8,RequiredPages=10,Magic=0x31444347;
-inline constexpr size_t PayloadMax=1536,PayloadOffset=80;
-static_assert(PageBase>=nand::RequiredPages&&RequiredPages==PageBase+2&&RequiredPages<=16);
-static_assert(PayloadOffset+PayloadMax<=nand::PageSize-4);
+// Read-only compatibility for the original journal pages. Raw pages are never
+// rewritten by this firmware, and none of the old forward protocols are used.
+namespace mosaico_legacy_cold {
+namespace nand = MosaicoNandStore::Model;
+namespace bytes = mosaico_gauge_scale_journal;
+using Pages = std::array<nand::Page,4>;
+using Digest = std::array<uint8_t,32>;
+using Mac = std::array<uint8_t,6>;
+enum class Status { Missing, Paired, Blocked };
 struct Record {
-    uint64_t sequence=0;
-    uint8_t phase=0;
-    std::array<uint8_t,16> nonce{};
-    std::array<uint8_t,32> binding{};
-    uint16_t size=0;
-    std::array<uint8_t,PayloadMax> payload{};
+    const uint8_t* binding = nullptr;
+    uint32_t generation = 0;
+    uint64_t epoch = 0;
+    uint32_t sequence = 0;
+    uint8_t phase = 0;
+    Digest fingerprint{};
 };
-enum class Code {Empty,Ready,NotFormatted,Io,Corrupt,Ambiguous,Rejected,Verify};
-struct Scratch {Page page{},verify{};Record records[2]{},decoded{};}; // PSRAM in firmware.
-struct Loaded {Code code=Code::Empty;int selected=-1;};
-template<size_t N> constexpr bool nonzero(const std::array<uint8_t,N>& a){for(auto v:a)if(v)return true;return false;}
-constexpr bool sameBinding(const Record& a,const Record& b){return a.nonce==b.nonce&&a.binding==b.binding;}
-constexpr bool shape(const Record& r){
-    if(!r.sequence||!r.phase||!nonzero(r.nonce)||!nonzero(r.binding)||r.size>PayloadMax)return false;
-    for(size_t i=r.size;i<PayloadMax;++i)if(r.payload[i])return false;
+template<class Hash> bool decode(const nand::Page& page, const Mac& mac, Record& out, Hash hash)
+{
+    const auto get = [&](size_t at,size_t n){return nand::get(page,at,n);};
+    if (get(0,4)!=0x31444347 || get(4,2)!=1 || get(6,2)!=80 || get(2044,4)!=nand::crc(page,2044))
+        return false;
+    const auto sequence=get(8,8);
+    const auto phase=page[16];
+    if (!sequence || sequence>UINT32_MAX || phase<1 || phase>8) return false;
+    for (size_t i=17;i<24;++i) if (page[i]) return false;
+    for (size_t i=74;i<80;++i) if (page[i]) return false;
+    const auto* p=page.data()+80;
+    const auto* m=p+48;
+    const auto* b=m+16;
+    const auto frames=p[12];
+    const size_t size=336+size_t(frames)*256;
+    if (get(72,2)!=size || frames>2 || bytes::get(p,4)!=0x31454342 ||
+        bytes::get(p+4,2)!=1 || bytes::get(p+6,2)!=48 || bytes::get(p+8,2)!=288 ||
+        bytes::get(p+10,2)!=256 || p[13] || p[14] || p[15] ||
+        bytes::get(m,4)!=0x314d4347 || bytes::get(m+4,2)!=1 || bytes::get(m+6,2)!=288 ||
+        bytes::get(m+8,2)!=1 || m[10]!=phase || m[11]>7 || bytes::get(m+12,4)!=sequence ||
+        std::memcmp(b,mac.data(),mac.size()) || bytes::get(b+6,2)!=0x0220 ||
+        bytes::get(b+8,2)!=3 || b[10]!=4 || (b[11]!=1 && b[11]!=2) ||
+        bytes::get(b+12,4)!=0x70a767be || bytes::get(b+16,4)!=0x91336fc0 ||
+        std::memcmp(b+32,page.data()+24,16)) return false;
+    for (size_t i=80+size;i<2044;++i) if (page[i]) return false;
+    bool nonce=false;
+    for (size_t i=24;i<40;++i) nonce|=page[i]!=0;
+    const auto generation=bytes::get(b+20,4), epoch=bytes::get(b+24,8);
+    if (!nonce || !generation || !epoch || generation>UINT32_MAX-4 || epoch>UINT64_MAX-4) return false;
+    std::array<uint8_t,188> encoded{};
+    bytes::put(encoded.data(),0x31424347,4);
+    bytes::put(encoded.data()+4,1,2);
+    bytes::put(encoded.data()+6,encoded.size(),2);
+    std::memcpy(encoded.data()+8,b,180);
+    Digest digest{};
+    if (!hash(encoded.data(),encoded.size(),digest) || std::memcmp(digest.data(),page.data()+40,32) ||
+        !hash(page.data(),page.size(),out.fingerprint)) return false;
+    out.binding=b;out.generation=uint32_t(generation);out.epoch=epoch;
+    out.sequence=uint32_t(sequence);out.phase=phase;
     return true;
 }
-constexpr bool encode(const Record& r,Page& p){
-    if(!shape(r))return false;
-    p={};nand::put(p,0,Magic,4);nand::put(p,4,1,2);nand::put(p,6,PayloadOffset,2);
-    nand::put(p,8,r.sequence,8);p[16]=r.phase;
-    for(size_t i=0;i<16;++i)p[24+i]=r.nonce[i];
-    for(size_t i=0;i<32;++i)p[40+i]=r.binding[i];
-    nand::put(p,72,r.size,2);
-    for(size_t i=0;i<r.size;++i)p[PayloadOffset+i]=r.payload[i];
-    nand::put(p,2044,nand::crc(p,2044),4);return true;
+constexpr bool follows(uint8_t before,uint8_t after)
+{
+    if (after==8) return before<7;
+    if (before==1) return after==2 || after==6;
+    if (before==2) return after==3 || after==5 || after==6;
+    if (before==3) return after==4 || after==5;
+    if (before==4 || before==5) return after==6;
+    return before==6 && after==7;
 }
-constexpr bool decode(const Page& p,Record& out){
-    if(nand::get(p,0,4)!=Magic||nand::get(p,4,2)!=1||nand::get(p,6,2)!=PayloadOffset||
-       nand::get(p,72,2)>PayloadMax||nand::get(p,2044,4)!=nand::crc(p,2044))return false;
-    for(size_t i=17;i<24;++i)if(p[i])return false;
-    for(size_t i=74;i<PayloadOffset;++i)if(p[i])return false;
-    const size_t size=size_t(nand::get(p,72,2));
-    for(size_t i=PayloadOffset+size;i<2044;++i)if(p[i])return false;
-    Record r{};r.sequence=nand::get(p,8,8);r.phase=p[16];r.size=uint16_t(size);
-    for(size_t i=0;i<16;++i)r.nonce[i]=p[24+i];
-    for(size_t i=0;i<32;++i)r.binding[i]=p[40+i];
-    for(size_t i=0;i<size;++i)r.payload[i]=p[PayloadOffset+i];
-    if(!shape(r))return false;
-    out=r;return true;
-}
-// IO.read/write/sync use existing owned Dhara map, never raw NAND addresses.
-// Policy.initial/valid/transition also enforce the expected binding. Empty is
-// not authorization to initialize; the explicit protocol admission is separate.
-template<class IO,class Policy> constexpr Loaded load(IO& io,Scratch& s,const Policy& policy){
-    bool marker=false;
-    for(unsigned i=0;i<2;++i){
-        if(!io.read(i,s.page))return {Code::Io,-1};
-        if(nand::validMarker(s.page))marker=true;
-        else if(!nand::blank(s.page))return {Code::Corrupt,-1};
+template<class Hash> Status load(const Pages& pages, const Mac& mac, Record& selected, Hash hash)
+{
+    bool marked=false;
+    for (unsigned i=0;i<2;++i) {
+        if (nand::validMarker(pages[i])) marked=true;
+        else if (!nand::blank(pages[i])) return Status::Blocked;
     }
-    if(!marker)return {Code::NotFormatted,-1};
-    bool present[2]{};
-    for(unsigned i=0;i<2;++i){
-        if(!io.read(PageBase+i,s.page))return {Code::Io,-1};
-        if(nand::blank(s.page))continue;
-        if(!decode(s.page,s.records[i])||!policy.valid(s.records[i]))return {Code::Corrupt,-1};
-        present[i]=true;
+    Record pair[2]{};
+    unsigned count=0;
+    for (unsigned i=2;i<4;++i) {
+        if (nand::blank(pages[i])) continue;
+        if (!marked || !decode(pages[i],mac,pair[count],hash)) return Status::Blocked;
+        ++count;
     }
-    if(!present[0]&&!present[1])return {Code::Empty,-1};
-    if(!present[0]||!present[1]){
-        const unsigned i=present[0]?0:1;
-        if(s.records[i].sequence!=1||!policy.initial(s.records[i]))return {Code::Ambiguous,-1};
-        return {Code::Ready,int(i)};
+    if (!count) return Status::Missing;
+    if (count==1) {
+        if (pair[0].phase!=1 || pair[0].sequence!=1) return Status::Blocked;
+        selected=pair[0];
+    } else {
+        const unsigned n=pair[0].sequence>pair[1].sequence?0:1;
+        const auto& a=pair[1-n];const auto& b=pair[n];
+        if (uint64_t(a.sequence)+1!=b.sequence || !follows(a.phase,b.phase) ||
+            std::memcmp(a.binding,b.binding,180) || (a.sequence==1 && a.phase!=1)) return Status::Blocked;
+        selected=b;
     }
-    const auto a=s.records[0].sequence,b=s.records[1].sequence;
-    if(a==b)return {Code::Ambiguous,-1};
-    const unsigned newer=a>b?0:1;const auto& old=s.records[1-newer];const auto& next=s.records[newer];
-    if(old.sequence==UINT64_MAX||next.sequence!=old.sequence+1||!sameBinding(old,next)||
-       (old.sequence==1&&!policy.initial(old))||!policy.transition(old,next))return {Code::Ambiguous,-1};
-    return {Code::Ready,int(newer)};
+    return Status::Paired;
 }
-template<class IO,class Policy> constexpr Code save(IO& io,Scratch& s,const Record& next,const Policy& policy,bool admitted){
-    // Do not permit next to alias scratch: load() overwrites those records.
-    if(!admitted||&next==&s.records[0]||&next==&s.records[1]||&next==&s.decoded||!shape(next)||!policy.valid(next))return Code::Rejected;
-    const auto loaded=load(io,s,policy);unsigned target=0;
-    if(loaded.code==Code::Empty){if(next.sequence!=1||!policy.initial(next))return Code::Rejected;}
-    else if(loaded.code==Code::Ready){
-        const auto& old=s.records[unsigned(loaded.selected)];
-        if(old.sequence==UINT64_MAX||next.sequence!=old.sequence+1||!sameBinding(old,next)||!policy.transition(old,next))return Code::Rejected;
-        target=1-unsigned(loaded.selected);
-    }else return loaded.code;
-    if(!encode(next,s.page))return Code::Rejected;
-    if(!io.write(PageBase+target,s.page)||!io.sync()||!io.read(PageBase+target,s.verify))return Code::Io;
-    if(s.page!=s.verify||!decode(s.verify,s.decoded)||!policy.valid(s.decoded))return Code::Verify;
-    return Code::Ready;
+template<class Hash> bool matchesSource(const Record& c,const mosaico_gauge_contrast::Record& g,Hash hash)
+{
+    if (g.arm!=mosaico_gauge_contrast::Arm::C || g.generation<c.generation ||
+        g.epoch<c.epoch || g.generation-c.generation!=g.epoch-c.epoch ||
+        g.generation-c.generation>4) return false;
+    constexpr char domain[]="MOSAICO-GAUGE-COLD-SOURCE-v1\n";
+    std::array<uint8_t,sizeof(domain)-1+23+222> input{};
+    auto* p=input.data()+sizeof(domain)-1;
+    std::memcpy(input.data(),domain,sizeof(domain)-1);
+    std::memcpy(p,c.binding,11); // Physical MAC and gauge identity.
+    std::memcpy(p+11,c.binding+20,12); // Original GCT1 generation and epoch.
+    std::memcpy(p+23,g.source.data(),g.source.size());
+    Digest digest{};
+    return hash(input.data(),input.size(),digest) &&
+           std::memcmp(digest.data(),c.binding+144,digest.size())==0;
 }
-} // namespace mosaico_gauge_cold_store
+}

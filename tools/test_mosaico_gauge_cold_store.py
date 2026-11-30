@@ -1,124 +1,83 @@
-"""Offline storage fault tests; no ports, SDK changes, or NAND operations."""
+"""Exercise the retained NAND decoder and the exact GCT1 source binding."""
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
-COMPILER = Path('C:/Espressif/tools/riscv32-esp-elf/esp-15.2.0_20251204/riscv32-esp-elf/bin/riscv32-esp-elf-g++.exe')
-FIXTURE = r'''
+ROOT=Path(__file__).resolve().parents[1]
+
+
+class LegacyColdStoreTests(unittest.TestCase):
+    def test_malformed_missing_interrupted_and_paired_records(self):
+        code=r'''
 #include "mosaico_gauge_cold_store_model.h"
-namespace c=mosaico_gauge_cold_store;
-struct Policy {
- constexpr bool valid(const c::Record& r)const{return c::shape(r)&&r.phase<=4&&r.binding[0]==17;}
- constexpr bool initial(const c::Record& r)const{return valid(r)&&r.phase==1;}
- constexpr bool transition(const c::Record& a,const c::Record& b)const{return valid(a)&&valid(b)&&b.phase==a.phase+1;}
-};
-constexpr c::Record first(){c::Record r;r.sequence=1;r.phase=1;r.nonce[0]=5;r.binding[0]=17;r.size=2;r.payload[0]=9;return r;}
-constexpr c::Record step(c::Record r){++r.sequence;++r.phase;return r;}
-struct IO {
- std::array<c::Page,10> pages{};unsigned writes=0,syncs=0;int failRead=-1;
- bool failWrite=false,failSync=false,badReadback=false;
- constexpr IO(){for(auto& p:pages)p.fill(255);c::nand::marker(pages[0]);c::nand::marker(pages[1]);}
- constexpr bool read(unsigned i,c::Page& p){if(i>=pages.size()||int(i)==failRead)return false;p=pages[i];if(badReadback&&writes&&i>=8)p[100]^=1;return true;}
- constexpr bool write(unsigned i,const c::Page& p){++writes;if(failWrite||i<8||i>9)return false;pages[i]=p;return true;}
- constexpr bool sync(){++syncs;return !failSync;}
-};
+#include <openssl/sha.h>
+#include <cassert>
+using namespace mosaico_legacy_cold;
+bool hash(const uint8_t* p,size_t n,Digest& out){return SHA256(p,n,out.data())!=nullptr;}
+constexpr Mac mac{0x24,1,2,3,4,5};
+void page(nand::Page& out,unsigned seq,unsigned phase,
+          const mosaico_gauge_contrast::Record& g) {
+    out={};
+    const auto put=[&](size_t at,uint64_t value,size_t n){nand::put(out,at,value,n);};
+    put(0,0x31444347,4);put(4,1,2);put(6,80,2);put(8,seq,8);out[16]=phase;
+    out[24]=1;put(72,336,2);
+    put(80,0x31454342,4);put(84,1,2);put(86,48,2);put(88,288,2);put(90,256,2);
+    put(128,0x314d4347,4);put(132,1,2);put(134,288,2);put(136,1,2);
+    out[138]=phase;put(140,seq,4);
+    auto* b=out.data()+144;
+    std::memcpy(b,mac.data(),mac.size());
+    put(150,0x0220,2);put(152,3,2);b[10]=4;b[11]=1;
+    put(156,0x70a767be,4);put(160,0x91336fc0,4);
+    put(164,g.generation,4);put(168,g.epoch,8);b[32]=1;
+    constexpr char domain[]="MOSAICO-GAUGE-COLD-SOURCE-v1\n";
+    std::array<uint8_t,sizeof(domain)-1+23+222> source{};
+    std::memcpy(source.data(),domain,sizeof(domain)-1);
+    auto* p=source.data()+sizeof(domain)-1;
+    std::memcpy(p,b,11);std::memcpy(p+11,b+20,12);
+    std::memcpy(p+23,g.source.data(),g.source.size());
+    assert(SHA256(source.data(),source.size(),b+144));
+    std::array<uint8_t,188> binding{};
+    bytes::put(binding.data(),0x31424347,4);bytes::put(binding.data()+4,1,2);
+    bytes::put(binding.data()+6,binding.size(),2);
+    std::memcpy(binding.data()+8,b,180);
+    assert(SHA256(binding.data(),binding.size(),out.data()+40));
+    put(2044,nand::crc(out,2044),4);
+}
+int main() {
+    Pages pages;
+    for(auto& p:pages)p.fill(255);
+    Record c;
+    assert(load(pages,mac,c,hash)==Status::Missing);
+    mosaico_gauge_contrast::Record g;
+    g.generation=12;g.epoch=42;g.source=mosaico_gauge_contrast::sourceFixture;
+    page(pages[2],1,1,g);
+    assert(load(pages,mac,c,hash)==Status::Blocked); // Orphan without marker.
+    nand::marker(pages[0]);
+    assert(load(pages,mac,c,hash)==Status::Paired && c.phase==1 && matchesSource(c,g,hash));
+    auto different=g;different.source[0]^=1;
+    assert(!matchesSource(c,different,hash));
+    auto mismatched=g;++mismatched.epoch;
+    assert(!matchesSource(c,mismatched,hash));
+    auto otherMac=mac;++otherMac[5];
+    assert(load(pages,otherMac,c,hash)==Status::Blocked);
+    page(pages[3],2,6,g);
+    assert(load(pages,mac,c,hash)==Status::Paired && c.phase==6);
+    page(pages[3],3,6,g);
+    assert(load(pages,mac,c,hash)==Status::Blocked); // Missing intermediate record.
+    page(pages[3],2,6,g);
+    pages[3][190]^=1;
+    assert(load(pages,mac,c,hash)==Status::Blocked);
+}
 '''
+        with tempfile.TemporaryDirectory() as folder:
+            src=Path(folder)/'codec.cpp'
+            exe=Path(folder)/'codec'
+            src.write_text(code)
+            flags=subprocess.check_output(['pkg-config','--cflags','--libs','openssl'],text=True).split()
+            subprocess.run(['c++','-std=c++17','-I'+str(ROOT/'main/hal/mosaico'),str(src),*flags,'-o',str(exe)],check=True)
+            subprocess.run([str(exe)],check=True)
 
 
-class ColdStoreTests(unittest.TestCase):
-    def compile(self, code):
-        directory = ROOT / 'artifacts/gauge-cold-store-tests'
-        directory.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=directory) as tmp:
-            source = Path(tmp) / 'test.cpp'
-            source.write_text(FIXTURE + code, encoding='utf-8')
-            result = subprocess.run([str(COMPILER), '-std=c++20', '-Wall', '-Wextra', '-Werror',
-                                     '-fconstexpr-ops-limit=100000000', '-fsyntax-only',
-                                     '-I' + str(ROOT / 'main/hal/mosaico'), str(source)],
-                                    capture_output=True, text=True)
-            log = directory / (self._testMethodName + '.log')
-            log.write_text(result.stdout + result.stderr, encoding='utf-8')
-            self.assertEqual(result.returncode, 0, str(log))
-
-    def test_codec_and_padding(self):
-        self.compile(r'''
-constexpr bool test(){auto r=first();c::Page p{};c::Record out;
- if(!c::encode(r,p)||!c::decode(p,out)||out.payload!=r.payload||out.binding!=r.binding)return false;
- for(auto at:{0,4,6,8,16,17,24,40,72,74,80,2043,2044}){auto q=p;q[at]^=1;if(c::decode(q,out))return false;}
- for(auto at:{17,23,74,79,82,1616,2043}){auto q=p;q[at]=1;c::nand::put(q,2044,c::nand::crc(q,2044),4);if(c::decode(q,out))return false;}
- r.size=1537;if(c::encode(r,p))return false;r=first();r.payload[2]=1;if(c::encode(r,p))return false;
- r=first();r.nonce={};if(c::encode(r,p))return false;r=first();r.binding={};if(c::encode(r,p))return false;
- return true;
-}static_assert(test());
-''')
-
-    def test_chain_and_protected_pages(self):
-        self.compile(r'''
-constexpr bool test(){IO io;const auto before=io.pages;c::Scratch s;Policy policy;auto r=first();
- if(c::load(io,s,policy).code!=c::Code::Empty||c::save(io,s,r,policy,false)!=c::Code::Rejected||io.writes)return false;
- for(unsigned n=1;n<=4;++n){if(c::save(io,s,r,policy,true)!=c::Code::Ready)return false;
-  const auto l=c::load(io,s,policy);if(l.code!=c::Code::Ready||s.records[l.selected].sequence!=n)return false;
-  r=step(r);}
- for(unsigned i=0;i<8;++i)if(before[i]!=io.pages[i])return false;
- return io.writes==4&&io.syncs==4;
-}static_assert(test());
-''')
-
-    def test_no_replay_alias_or_binding_switch(self):
-        self.compile(r'''
-constexpr bool test(){IO io;c::Scratch s;Policy policy;const auto r=first();
- if(c::save(io,s,r,policy,true)!=c::Code::Ready)return false;
- const auto before=io.writes;auto next=step(r);next.nonce[0]^=1;
- if(c::save(io,s,next,policy,true)!=c::Code::Rejected)return false;
- next=step(r);next.binding[1]=1;if(c::save(io,s,next,policy,true)!=c::Code::Rejected)return false;
- next=step(r);next.sequence=3;if(c::save(io,s,next,policy,true)!=c::Code::Rejected)return false;
- if(c::save(io,s,r,policy,true)!=c::Code::Rejected)return false;
- if(c::save(io,s,s.records[0],policy,true)!=c::Code::Rejected)return false;
- return io.writes==before;
-}static_assert(test());
-''')
-
-    def test_corruption_and_missing_successor_do_not_fallback(self):
-        self.compile(r'''
-constexpr bool test(){IO io;c::Scratch s;Policy policy;auto r=first();
- if(c::save(io,s,r,policy,true)!=c::Code::Ready)return false;
- r=step(r);if(c::save(io,s,r,policy,true)!=c::Code::Ready)return false;
- const auto good=io.pages;io.pages[9][80]^=1;
- if(c::load(io,s,policy).code!=c::Code::Corrupt)return false;
- if(c::save(io,s,step(r),policy,true)!=c::Code::Corrupt)return false;
- io.pages=good;io.pages[8].fill(255);
- if(c::load(io,s,policy).code!=c::Code::Ambiguous)return false;
- io.pages=good;io.pages[8]=io.pages[9];
- if(c::load(io,s,policy).code!=c::Code::Ambiguous)return false;
- io.pages=good;r.sequence=8;c::encode(r,io.pages[9]);
- return c::load(io,s,policy).code==c::Code::Ambiguous;
-}static_assert(test());
-''')
-
-    def test_write_sync_readback_failure(self):
-        self.compile(r'''
-constexpr bool test(){Policy policy;const auto r=first();
- {IO io;c::Scratch s;io.failWrite=true;if(c::save(io,s,r,policy,true)!=c::Code::Io||io.syncs)return false;}
- {IO io;c::Scratch s;io.failSync=true;if(c::save(io,s,r,policy,true)!=c::Code::Io||io.writes!=1)return false;}
- {IO io;c::Scratch s;io.badReadback=true;if(c::save(io,s,r,policy,true)!=c::Code::Verify)return false;}
- {IO io;c::Scratch s;io.failRead=8;if(c::save(io,s,r,policy,true)!=c::Code::Io||io.writes)return false;}
- {IO io;c::Scratch s;io.pages[0].fill(255);io.pages[1].fill(255);if(c::save(io,s,r,policy,true)!=c::Code::NotFormatted||io.writes)return false;}
- return true;
-}static_assert(test());
-''')
-
-    def test_visible_initial_record_cannot_skip_initial_policy(self):
-        self.compile(r'''
-constexpr bool test(){IO io;c::Scratch s;Policy policy;auto old=first();old.phase=2;
- auto next=step(old);
- if(!c::encode(old,io.pages[8])||!c::encode(next,io.pages[9]))return false;
- if(c::load(io,s,policy).code!=c::Code::Ambiguous)return false;
- return c::save(io,s,step(next),policy,true)==c::Code::Ambiguous&&io.writes==0;
-}static_assert(test());
-''')
-
-
-if __name__ == '__main__':
+if __name__=='__main__':
     unittest.main()

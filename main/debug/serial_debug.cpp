@@ -17,7 +17,6 @@
 #include <hal/mosaico/mosaico_psram_heap_policy.h>
 #include <hal/mosaico/mosaico_nand_probe.h>
 #include <hal/mosaico/mosaico_nand_store.h>
-#include <hal/mosaico/mosaico_gauge_cold_runtime.h>
 #include <main_idle_wait.h>
 #include <host/uart_fifo_recovery_model.h>
 #include <host/mosaico_session_monitor.h>
@@ -87,13 +86,13 @@ bool twtCycleUart = false; // SerialDebug poll/parser only; never network-thread
 
 #ifdef MOSAICO_BOARD
 // Main-poll-only attribution. Never copy command text/arguments into this ring.
-enum class ConsoleStackTag:uint8_t {Outside,Other,Budget,SleepIo,Trace,Cold,Contrast,Factory,Status,Network,Power,Tailscale,OtaHealth,OtaStatus,HeapPolicy,Ping,Settings};
+enum class ConsoleStackTag:uint8_t {Outside,Other,Budget,SleepIo,Trace,Status,Network,Power,Tailscale,OtaHealth,OtaStatus,HeapPolicy,Ping,Settings};
 struct ConsoleStackEvent {uint32_t sequence=0,before=0,after=0;ConsoleStackTag tag=ConsoleStackTag::Outside;uint8_t stage=0;bool uart=false;};
 struct ConsoleStackState {ConsoleStackEvent events[16]{};TaskHandle_t owner=nullptr;uint32_t last=0,sequence=0;uint8_t head=0,count=0;};
 ConsoleStackState* consoleStack=nullptr;
 bool consoleStackAttempted=false;
 const char* consoleStackName(ConsoleStackTag tag){
-    static constexpr const char* names[]={"outside_console","other","stack-budget","sleep-io","gauge-trace","gauge-cold","gauge-contrast","gauge-factory-scale","status","network","power","tailscale","ota-health","ota-status","heap-policy","ping","settings"};
+    static constexpr const char* names[]={"outside_console","other","stack-budget","sleep-io","gauge-trace","status","network","power","tailscale","ota-health","ota-status","heap-policy","ping","settings"};
     const auto index=static_cast<unsigned>(tag);
     return index<sizeof(names)/sizeof(names[0])?names[index]:"other";
 }
@@ -384,7 +383,6 @@ bool SerialDebug::begin()
 
 void SerialDebug::end()
 {
-    releaseDiagnosticScratch();
     if (!_active) {
         return;
     }
@@ -560,7 +558,7 @@ void SerialDebug::consume(char value)
                 const auto stackTag=consoleStackCommand(command);
                 if(stackTag!=ConsoleStackTag::Outside)consoleStackObserve(stackTag,1,_reply_uart);
 #endif
-                if (!handleStackBudget(command)&&!handleSleepIo(command)&&!handleGaugeTrace(command)&&!handleCachedRead(command)&&!handleMaintenanceRestart(command)&&!handleCold(command)&&!handleContrast(command)&&!handleFactoryScale(command)) handleLine(command);
+                if (!handleStackBudget(command)&&!handleSleepIo(command)&&!handleGaugeTrace(command)&&!handleCachedRead(command)&&!handleMaintenanceRestart(command)) handleLine(command);
 #ifdef MOSAICO_BOARD
                 if(stackTag!=ConsoleStackTag::Outside)consoleStackObserve(stackTag,2,_reply_uart);
 #endif
@@ -705,189 +703,6 @@ bool __attribute__((noinline)) SerialDebug::handleMaintenanceRestart(const char*
     });
     if (!ok) result("runtime-restart","FAIL","reason=maintenance_restart_guard_or_recheck no_restart=1 Failed_preserved=1");
     return true;
-#else
-    (void)line;return false;
-#endif
-}
-
-char* __attribute__((noinline)) SerialDebug::diagnosticScratch()
-{
-#ifdef MOSAICO_BOARD
-    const auto owner=xTaskGetCurrentTaskHandle();
-    if(_diagnostic_scratch)return _diagnostic_owner==owner?_diagnostic_scratch:nullptr;
-    auto* fresh=static_cast<char*>(heap_caps_malloc(DiagnosticCapacity,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
-    if(!fresh)return nullptr;
-    _diagnostic_scratch=fresh;_diagnostic_owner=owner;
-    return fresh;
-#else
-    return nullptr;
-#endif
-}
-void __attribute__((noinline)) SerialDebug::releaseDiagnosticScratch()
-{
-#ifdef MOSAICO_BOARD
-    if(_diagnostic_scratch&&_diagnostic_owner==xTaskGetCurrentTaskHandle()){
-        heap_caps_free(_diagnostic_scratch);_diagnostic_scratch=nullptr;_diagnostic_owner=nullptr;
-    }
-#endif
-}
-
-bool __attribute__((noinline)) SerialDebug::handleCold(char* line)
-{
-#ifdef MOSAICO_BOARD
-    if(!line)return false;
-    const char* p=line;
-    while(*p==' '||*p=='\t')++p;
-    const char* root=p;
-    while(*p&&*p!=' '&&*p!='\t')++p;
-    const auto rootLength=static_cast<size_t>(p-root);
-    if(!((rootLength==5&&!std::strncmp(root,"debug",5))||(rootLength==3&&!std::strncmp(root,"dbg",3))))return false;
-    while(*p==' '||*p=='\t')++p;
-    const char* command=p;
-    while(*p&&*p!=' '&&*p!='\t')++p;
-    if(p-command!=10||std::strncmp(command,"gauge-cold",10))return false;
-    if(_reply_uart&&!serial_debug_transport::uartAllowed("gauge-cold")){
-        result("gauge-cold","FAIL","reason=uart_authorization no_changes=1");return true;
-    }
-#ifdef MOSAICO_NAND_STORE
-    if(GaugeDischargeTrace::NandBackend::busy()){
-        result("gauge-cold","FAIL","reason=nand_format_maintenance no_changes=1");return true;
-    }
-#endif
-    char* save=nullptr;
-    ::strtok_r(line," \t",&save);::strtok_r(nullptr," \t",&save);
-    const char* action=::strtok_r(nullptr," \t",&save);
-    if(!action)action="status";
-    const char* argument=::strtok_r(nullptr," \t",&save);
-    const char* confirmation=::strtok_r(nullptr," \t",&save);
-    const bool status=!std::strcmp(action,"status"),verify=!std::strcmp(action,"verify"),bind=!std::strcmp(action,"bind"),
-        apply=!std::strcmp(action,"apply"),handoff=!std::strcmp(action,"handoff"),
-        recover=!std::strcmp(action,"recover"),cancel=!std::strcmp(action,"cancel"),
-        page=!std::strcmp(action,"evidence-page");
-    uint32_t index=0;
-    const bool valid=status?!argument:
-        verify?argument&&*argument&&std::strlen(argument)<=356&&!confirmation:
-        bind?argument&&*argument&&std::strlen(argument)<=356&&confirmation&&!std::strcmp(confirmation,"CONFIRM"):
-        apply?argument&&!std::strcmp(argument,"CONFIRM_EXTERNAL_POWER")&&!confirmation:
-        handoff?argument&&!std::strcmp(argument,"CONFIRM_POWER_OFF_30S")&&!confirmation:
-        (recover||cancel)?argument&&!std::strcmp(argument,"CONFIRM")&&!confirmation:
-        page&&parseUnsignedStrict(argument,0,4,index)&&!confirmation;
-    if(!valid||::strtok_r(nullptr," \t",&save)){
-        result("gauge-cold","FAIL","reason=expected_status_verify_fragment_bind_fragment_CONFIRM_apply_CONFIRM_EXTERNAL_POWER_handoff_CONFIRM_POWER_OFF_30S_recover_or_cancel_CONFIRM_evidence-page_0..4");return true;
-    }
-    char* details=diagnosticScratch();
-    if(!details){result("gauge-cold","FAIL","reason=diagnostic_buffer_unavailable no_changes=1");return true;}
-    std::memset(details,0,DiagnosticCapacity);
-    const bool ok=status?MosaicoGaugeCold::status(details,DiagnosticCapacity):
-        verify?MosaicoGaugeCold::verifyFragment(argument,details,DiagnosticCapacity):
-        bind?MosaicoGaugeCold::bindFragment(argument,details,DiagnosticCapacity):
-        apply?MosaicoGaugeCold::apply(details,DiagnosticCapacity):
-        handoff?MosaicoGaugeCold::handoff(details,DiagnosticCapacity):
-        recover?MosaicoGaugeCold::recover(details,DiagnosticCapacity):
-        cancel?MosaicoGaugeCold::cancel(details,DiagnosticCapacity):
-        MosaicoGaugeCold::evidencePage(index,details,DiagnosticCapacity);
-    result("gauge-cold",ok?"PASS":"FAIL",details);return true;
-#else
-    (void)line;return false;
-#endif
-}
-
-bool __attribute__((noinline)) SerialDebug::handleContrast(char* line)
-{
-#ifdef MOSAICO_BOARD
-    if(!line)return false;
-    const char* p=line;while(*p==' '||*p=='\t')++p;
-    const char* root=p;while(*p&&*p!=' '&&*p!='\t')++p;
-    const size_t length=static_cast<size_t>(p-root);
-    if(!((length==5&&!std::strncmp(root,"debug",5))||(length==3&&!std::strncmp(root,"dbg",3))))return false;
-    while(*p==' '||*p=='\t')++p;
-    const char* command=p;while(*p&&*p!=' '&&*p!='\t')++p;
-    if(p-command!=14||std::strncmp(command,"gauge-contrast",14))return false;
-    if(_reply_uart&&!serial_debug_transport::uartAllowed("gauge-contrast")){
-        result("gauge-contrast","FAIL","reason=uart_authorization no_changes=1");return true;
-    }
-#ifdef MOSAICO_NAND_STORE
-    if(GaugeDischargeTrace::NandBackend::busy()){
-        result("gauge-contrast","FAIL","reason=nand_format_maintenance no_changes=1");return true;
-    }
-#endif
-    char* save=nullptr;::strtok_r(line," \t",&save);::strtok_r(nullptr," \t",&save);
-    const char* action=::strtok_r(nullptr," \t",&save);if(!action)action="status";
-    const char* argument=::strtok_r(nullptr," \t",&save);
-    const bool status=!std::strcmp(action,"status"),images=!std::strcmp(action,"images"),
-        prepare=!std::strcmp(action,"prepare"),apply=!std::strcmp(action,"apply"),
-        restore=!std::strcmp(action,"restore"),page=!std::strcmp(action,"observed-page");
-    uint32_t index=0;
-    const char* confirm=prepare?::strtok_r(nullptr," \t",&save):nullptr;
-    const bool valid=status?!argument:images?argument&&*argument&&std::strlen(argument)<=1400:
-        prepare?argument&&(!std::strcmp(argument,"C")||!std::strcmp(argument,"B"))&&confirm&&!std::strcmp(confirm,"CONFIRM"):
-        apply?argument&&!std::strcmp(argument,"CONFIRM_EXTERNAL_POWER"):
-        restore?argument&&!std::strcmp(argument,"CONFIRM"):
-        page&&parseUnsignedStrict(argument,0,4,index);
-    if(!valid||::strtok_r(nullptr," \t",&save)){
-        result("gauge-contrast","FAIL","reason=expected_status_images_prepare_C_or_B_CONFIRM_apply_CONFIRM_EXTERNAL_POWER_restore_CONFIRM_observed-page_0..4");return true;
-    }
-    char* details=diagnosticScratch();
-    if(!details){result("gauge-contrast","FAIL","reason=diagnostic_buffer_unavailable no_changes=1");return true;}
-    std::memset(details,0,DiagnosticCapacity);
-    const bool ok=status?GetHAL().gaugeContrastStatus(details,DiagnosticCapacity):
-        images?GetHAL().gaugeContrastImages(argument,details,DiagnosticCapacity):
-        prepare?GetHAL().gaugeContrastPrepare(argument,details,DiagnosticCapacity):
-        apply?GetHAL().gaugeContrastApply(details,DiagnosticCapacity):
-        restore?GetHAL().gaugeContrastRestore(details,DiagnosticCapacity):
-        GetHAL().gaugeContrastObservedPage(index,details,DiagnosticCapacity);
-    result("gauge-contrast",ok?"PASS":"FAIL",details);return true;
-#else
-    (void)line;return false;
-#endif
-}
-
-bool __attribute__((noinline)) SerialDebug::handleFactoryScale(char* line)
-{
-#ifdef MOSAICO_BOARD
-    // Recognize without touching an unrelated line. CRC was checked by consume.
-    if(!line)return false;
-    const char* p=line;while(*p==' '||*p=='\t')++p;
-    const char* root=p;while(*p&&*p!=' '&&*p!='\t')++p;
-    const size_t size=static_cast<size_t>(p-root);
-    if(!((size==5&&!std::strncmp(root,"debug",5))||(size==3&&!std::strncmp(root,"dbg",3))))return false;
-    while(*p==' '||*p=='\t')++p;
-    const char* command=p;while(*p&&*p!=' '&&*p!='\t')++p;
-    if(p-command!=19||std::strncmp(command,"gauge-factory-scale",19))return false;
-    if(_reply_uart&&!serial_debug_transport::uartAllowed("gauge-factory-scale")){
-        result("gauge-factory-scale","FAIL","reason=uart_requires_extended_authorization no_changes=1");return true;
-    }
-#ifdef MOSAICO_NAND_STORE
-    if(GaugeDischargeTrace::NandBackend::busy()){
-        result("gauge-factory-scale","FAIL","reason=nand_format_maintenance no_changes=1");return true;
-    }
-#endif
-    char* save=nullptr;::strtok_r(line," \t",&save);::strtok_r(nullptr," \t",&save);
-    const char* action=::strtok_r(nullptr," \t",&save);
-    if(!action)action="status";
-    const char* argument=::strtok_r(nullptr," \t",&save);
-    const bool status=!std::strcmp(action,"status"),prepare=!std::strcmp(action,"prepare"),
-        images=!std::strcmp(action,"images"),apply=!std::strcmp(action,"apply"),
-        restore=!std::strcmp(action,"restore"),observed=!std::strcmp(action,"observed"),page=!std::strcmp(action,"observed-page");
-    uint32_t index=0;
-    const bool valid=status?!argument:(prepare||restore)?argument&&!std::strcmp(argument,"CONFIRM"):
-        apply?argument&&!std::strcmp(argument,"CONFIRM_EXTERNAL_POWER"):
-        images?argument&&*argument&&std::strlen(argument)<=1400:
-        page?parseUnsignedStrict(argument,0,4,index):observed&&parseUnsignedStrict(argument,0,130,index);
-    if(!valid||::strtok_r(nullptr," \t",&save)){
-        result("gauge-factory-scale","FAIL","reason=expected_status_prepare_CONFIRM_images_base64_apply_CONFIRM_EXTERNAL_POWER_restore_CONFIRM_observed_0..130_or_observed-page_0..4");return true;
-    }
-    char* details=diagnosticScratch();
-    if(!details){result("gauge-factory-scale","FAIL","reason=diagnostic_buffer_unavailable no_changes=1");return true;}
-    std::memset(details,0,DiagnosticCapacity);
-    const bool ok=status?GetHAL().gaugeFactoryScaleStatus(details,DiagnosticCapacity):
-        prepare?GetHAL().gaugeFactoryScalePrepare(details,DiagnosticCapacity):
-        images?GetHAL().gaugeFactoryScaleImages(argument,details,DiagnosticCapacity):
-        apply?GetHAL().gaugeFactoryScaleApply(details,DiagnosticCapacity):
-        restore?GetHAL().gaugeFactoryScaleRestore(details,DiagnosticCapacity):
-        page?GetHAL().gaugeFactoryScaleObservedPage(index,details,DiagnosticCapacity):
-        GetHAL().gaugeFactoryScaleObservedField(index,details,DiagnosticCapacity);
-    result("gauge-factory-scale",ok?"PASS":"FAIL",details);return true;
 #else
     (void)line;return false;
 #endif
@@ -1992,86 +1807,17 @@ void SerialDebug::handleLine(char* line)
         result("display-test-frequency", "PASS", details);
         return;
     }
-    if (std::strcmp(command, "gauge-factory-audit") == 0) {
+    if (std::strcmp(command, "gauge-legacy-recovery") == 0) {
         const char* action=::strtok_r(nullptr," \t",&save);
-        const char* value=action?::strtok_r(nullptr," \t",&save):nullptr;
-        if(!action)action="status";
-        const bool status=!std::strcmp(action,"status"),capture=!std::strcmp(action,"capture");
-        const bool revalidate=!std::strcmp(action,"revalidate"),receipt=!std::strcmp(action,"revalidate-status");
-        const bool revalidateField=!std::strcmp(action,"revalidate-field");
-        const bool field=!std::strcmp(action,"field");uint32_t index=0;
-        const bool valid=(status||receipt)?!value:(capture||revalidate)?(value&&!std::strcmp(value,"CONFIRM")&&
-            !(_writer&&_writer->_reply_uart)):(field||revalidateField)&&parseUnsignedStrict(value,0,130,index);
-        if(!valid||::strtok_r(nullptr," \t",&save)){
-            result(command,"FAIL","expected=status|revalidate-status|revalidate-field_0..130|capture_CONFIRM_CDC_only|revalidate_CONFIRM_CDC_only|field_0..130 readonly_parameters=1");return;
+        const char* confirm=::strtok_r(nullptr," \t",&save);
+        const bool status=!action || !std::strcmp(action,"status");
+        const bool restore=action && !std::strcmp(action,"restore") && confirm &&
+            !std::strcmp(confirm,"CONFIRM") && !(_writer&&_writer->_reply_uart);
+        if((status?confirm!=nullptr:!restore) || ::strtok_r(nullptr," \t",&save)){
+            result(command,"FAIL","expected=status|restore_CONFIRM_CDC_only");return;
         }
-        char details[1024]{};
-        const bool ok=revalidateField?GetHAL().gaugeFactoryAuditRevalidationField(index,details,sizeof(details)):
-            receipt?GetHAL().gaugeFactoryAuditRevalidationStatus(details,sizeof(details)):
-            revalidate?GetHAL().gaugeFactoryAuditRevalidate(details,sizeof(details)):
-            status?GetHAL().gaugeFactoryAuditStatus(details,sizeof(details)):
-            capture?GetHAL().gaugeFactoryAuditCapture(details,sizeof(details)):
-                GetHAL().gaugeFactoryAuditField(index,details,sizeof(details));
-        result(command,ok?"PASS":"FAIL",details);return;
-    }
-    if (std::strcmp(command, "gauge-native-recovery") == 0) {
-        const char* action=::strtok_r(nullptr," \t",&save);
-        const char* confirm=action?::strtok_r(nullptr," \t",&save):nullptr;
-        uint32_t crc=0;
-        const bool evidence=action&&!std::strcmp(action,"evidence");
-        const bool resolve=action&&!std::strcmp(action,"resolve");
-        bool valid=evidence&&!confirm;
-        if(resolve&&confirm&&!std::strcmp(confirm,"CONFIRM")){
-            const char* value=::strtok_r(nullptr," \t",&save);
-            valid=value&&std::strlen(value)==8;
-            for(size_t i=0;valid&&i<8;++i){
-                const char c=value[i];
-                const int digit=c>='0'&&c<='9'?c-'0':c>='a'&&c<='f'?c-'a'+10:c>='A'&&c<='F'?c-'A'+10:-1;
-                if(digit<0)valid=false;else crc=(crc<<4)|uint32_t(digit);
-            }
-        }
-        if(!valid||::strtok_r(nullptr," \t",&save)){
-            result(command,"FAIL","expected=evidence|resolve_CONFIRM_8hexCRC explicit_current_boot_only=1");return;
-        }
-        char details[1024]{};
-        const bool ok=evidence?GetHAL().gaugeNativeRecoveryEvidence(details,sizeof(details)):
-            GetHAL().gaugeNativeRecoveryResolve(crc,details,sizeof(details));
-        result(command,ok?"PASS":"FAIL",details);return;
-    }
-    if (std::strcmp(command, "gauge-scale") == 0) {
-        const char* action=::strtok_r(nullptr," \t",&save);
-        const char* confirm=action?::strtok_r(nullptr," \t",&save):nullptr;
-        if(!action)action="status";
-        if(!std::strcmp(action,"observed")){
-            uint32_t index=0;
-            if(!parseUnsignedStrict(confirm,0,130,index)||::strtok_r(nullptr," \t",&save)){
-                result(command,"FAIL","expected=observed_index0..130 readonly_cached=1");return;
-            }
-            char details[320]{};
-            const bool ok=GetHAL().gaugeScaleObservedField(index,details,sizeof(details));
-            result(command,ok?"PASS":"FAIL",details);return;
-        }
-        if(!std::strcmp(action,"images")||!std::strcmp(action,"apply")||!std::strcmp(action,"restore")){
-            const bool images=!std::strcmp(action,"images"),apply=!std::strcmp(action,"apply");
-            if(!confirm||::strtok_r(nullptr," \t",&save)||
-               (!images&&std::strcmp(confirm,apply?"CONFIRM_EXTERNAL_POWER":"CONFIRM"))){
-                result(command,"FAIL","expected=images_signed_manifests_base64|apply_CONFIRM_EXTERNAL_POWER|restore_CONFIRM");return;
-            }
-            char details[1024]{};
-            const bool ok=images?GetHAL().gaugeScaleImages(confirm,details,sizeof(details)):
-                apply?GetHAL().gaugeScaleApply(details,sizeof(details)):GetHAL().gaugeScaleRestore(details,sizeof(details));
-            result(command,ok?"PASS":"FAIL",details);return;
-        }
-        const bool prepare=!std::strcmp(action,"prepare");
-        if((prepare?(!confirm||std::strcmp(confirm,"CONFIRM")):confirm!=nullptr)||
-           ::strtok_r(nullptr," \t",&save)||
-           (!prepare&&std::strcmp(action,"status")&&std::strcmp(action,"restore-plan"))){
-            result(command,"FAIL","expected=status|prepare_CONFIRM|restore-plan hardware_apply=0");return;
-        }
-        char details[1024]{};
-        const bool ok=prepare?GetHAL().gaugeScalePrepare(details,sizeof(details)):
-            !std::strcmp(action,"restore-plan")?GetHAL().gaugeScaleRestorePlan(details,sizeof(details)):
-            GetHAL().gaugeScaleStatus(details,sizeof(details));
+        char details[192]{};
+        const bool ok=GetHAL().gaugeLegacyRecovery(restore,details,sizeof(details));
         result(command,ok?"PASS":"FAIL",details);return;
     }
     if (std::strcmp(command, "nand-dma") == 0) {
@@ -2816,12 +2562,9 @@ void SerialDebug::printHelp()
 #ifdef MOSAICO_BOARD
     debugPrintf("DBG HELP gauge-fcc-status no_arguments=1 readonly=1 journal_existence_explicit=1\r\n");
     debugPrintf("DBG HELP gauge-near-full status | set <200|5> <200|5> CONFIRM | restore CONFIRM | field <before|after> <0..130>\r\n");
+    debugPrintf("DBG HELP gauge-legacy-recovery status | restore CONFIRM (CDC only)\r\n");
     debugPrintf("DBG HELP nand-dma no_arguments=1 readonly_ram=1 no_storage_io=1\r\n");
-    debugPrintf("DBG HELP gauge-native-recovery evidence | resolve CONFIRM <8hexCRC> explicit_ram_only=1 failed_records_preserved=1\r\n");
-    debugPrintf("DBG HELP gauge-factory-audit status | revalidate-status | revalidate-field <0..130> | revalidate CONFIRM (CDC_only) | capture CONFIRM (CDC_only) | field <0..130> read_only_parameters=1 separate_backup=1\r\n");
     debugPrintf("DBG HELP ota-maintenance status|power | update_or_reboot CONFIRM_USB_POWER <64hexSHA> [ignored_legacy_digits] local_attestation_only=1 no_persistent_waiver=1\r\n");
-    debugPrintf("DBG HELP gauge-scale status | prepare CONFIRM | restore-plan | observed <index0..130> | images <signed_manifests_base64> | apply CONFIRM_EXTERNAL_POWER | restore CONFIRM bounded_x2_trial=1 no_SOC_OCV_RESET=1\r\n");
-    debugPrintf("DBG HELP gauge-factory-scale status | prepare CONFIRM | images <signed_images_and_capabilities_base64> | apply CONFIRM_EXTERNAL_POWER | restore CONFIRM | observed <0..130> | observed-page <0..4> factory_rollback_untrusted=1 no_SOC_reset=1\r\n");
     debugPrintf("DBG HELP gauge-fcc-limit apply CONFIRM cdc_only=1 runtime_only=1 no_automatic_replay=1\r\n");
     debugPrintf("DBG HELP gauge-trace status | arm CONFIRM | stop | export | clear CONFIRM | checkpoint CONFIRM queued_not_persisted=1 gauge_parameter_writes=0\r\n");
     debugPrintf("DBG HELP gauge-public-extra-field index_0..64 readonly_cached=1 raw_only=1\r\n");

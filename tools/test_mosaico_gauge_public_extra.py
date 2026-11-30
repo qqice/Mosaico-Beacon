@@ -141,7 +141,7 @@ static_assert(cases(),"actual reader exact echo including FF rejection, length/c
         self.assertIn('parseUnsignedStrict(value,0,64,index)',command)
         self.assertIn('char details[192]',command)
         self.assertNotIn('_reply_uart',command)
-        self.assertIn('(privileged&&_writer&&_writer->_reply_uart)',serial)
+        self.assertIn('expected=noargs_or_audit_CONFIRM local_cdc_or_crc_uart=1',serial)
         self.assertIn('"gauge-public-extra-field"',(ROOT/'main/debug/serial_debug_transport.h').read_text())
         model=(ROOT/'main/hal/mosaico/mosaico_gauge_public_extra_read_model.h').read_text()
         self.assertNotIn('Values fresh',model)

@@ -10,6 +10,7 @@ import unittest
 ROOT=Path(__file__).resolve().parents[1]
 COMPONENT=ROOT/'.artifacts/private/mosaico/nand-dependencies/spi_nand_flash-1.4.1'
 if not COMPONENT.exists():COMPONENT=ROOT/'managed_components/espressif__spi_nand_flash'
+if os.environ.get('MOSAICO_NAND_COMPONENT'):COMPONENT=Path(os.environ['MOSAICO_NAND_COMPONENT'])
 COMPILER=os.environ.get('CXX') or shutil.which('g++') or shutil.which('clang++') or 'C:/Espressif/tools/riscv32-esp-elf/esp-15.2.0_20251204/riscv32-esp-elf/bin/riscv32-esp-elf-g++.exe'
 spec=importlib.util.spec_from_file_location('compat',ROOT/'tools/mosaico_nand_driver_compat.py');compat=importlib.util.module_from_spec(spec);spec.loader.exec_module(compat)
 
@@ -217,7 +218,6 @@ static_assert(eccMasks(),"actual normalized masks C0=20 rejects before cache/no 
 
 ADAPTER_SYNTAX_PREFIX=r'''#include "main/hal/mosaico/mosaico_nand_store_model.h"
 #include "main/hal/mosaico/mosaico_nand_log_model.h"
-#include "main/hal/mosaico/mosaico_gauge_cold_store_model.h"
 #include "main/hal/mosaico/mosaico_nand_dma_reserve_model.h"
 #include <cstdio>
 #include <atomic>
@@ -271,25 +271,21 @@ def adapter_fixture():
     constexpr ~StorageLease(){if(acquired){--owner.leaseDepth;++owner.leaseReleases;}}
     constexpr explicit operator bool()const{return held;}
 };''',source,flags=re.S)
-    source=source.replace('StorageLease storageLease(inheritStorageLease);', 'StorageLease storageLease{*this,inheritStorageLease};')
-    source=source.replace('namespace cold=mosaico_gauge_cold_store;', '')
+    source=source.replace('StorageLease storageLease(legacyOutput != nullptr);', 'StorageLease storageLease{*this,legacyOutput != nullptr};')
     source=source.replace('std::mutex','MockMutex').replace('std::unique_lock<MockMutex>','MockLock').replace('std::try_to_lock','0')
     source=source.replace('std::atomic_bool','MockAtomic')
-    # Typed constexpr allocation adapters preserve the production choice:
-    # ordinary operations allocate only Workspace; cold scratch is separate.
-    source=source.replace('void* memory=heap_caps_calloc(1,coldOperation?sizeof(ColdWorkspace):sizeof(Workspace),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);',
-        'Workspace* workspace=coldOperation?nullptr:allocateWorkspace();ColdWorkspace* coldWorkspace=coldOperation?allocateColdWorkspace():nullptr;')
-    source=source.replace('if(!memory)', 'if(!workspace&&!coldWorkspace)')
-    source=source.replace('Workspace* workspace=coldOperation?nullptr:new(memory) Workspace;', '')
-    source=source.replace('ColdWorkspace* coldWorkspace=coldOperation?new(memory) ColdWorkspace:nullptr;', '')
-    source=source.replace('if(workspace)workspace->~Workspace();', 'if(workspace)releaseWorkspace(workspace);')
-    source=source.replace('if(coldWorkspace)coldWorkspace->~ColdWorkspace();', 'if(coldWorkspace)releaseColdWorkspace(coldWorkspace);')
+    source=source.replace('void* memory=heap_caps_calloc(1,legacyOutput?sizeof(LegacyGaugePages):sizeof(Workspace),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);',
+        'Workspace* workspace=legacyOutput?nullptr:allocateWorkspace();auto* pages=legacyOutput?allocateLegacyPages():nullptr;')
+    source=source.replace('if(!memory)', 'if(!workspace&&!pages)')
+    source=source.replace('Workspace* workspace=legacyOutput?nullptr:new(memory) Workspace;', '')
+    source=source.replace('auto* pages=legacyOutput?new(memory) LegacyGaugePages{}:nullptr;', '')
+    source=source.replace('if(workspace)workspace->~Workspace();', 'if(workspace)releaseWorkspace(workspace); if(pages)releaseLegacyPages(pages);')
     source=source.replace('heap_caps_free(memory);', '')
     for signature in ('bool read(', 'bool write(', 'bool sync(', 'esp_err_t recordError(', 'esp_err_t releaseControl(', 'esp_err_t identity(', 'Result transaction('):source=source.replace(signature,'constexpr '+signature)
     for name in ('spi_nand_flash_read_page','spi_nand_flash_write_page','spi_nand_flash_sync'):
         source=source.replace('lastError='+name+'(', 'lastError=handle->owner->'+name+'(')
     mocks=r'''
- Workspace memory;ColdWorkspace coldMemory;
+ Workspace memory;LegacyGaugePages legacyMemory;
  int token=0;spi_nand_flash_device_t nandMemory;
  std::array<Model::Page,Model::RequiredPages> durable{},current{};
  bool allocationFail=false,occupied=false,busLive=false,deviceLive=false,geometryBad=false,unsafeErase=false;
@@ -307,8 +303,8 @@ def adapter_fixture():
  constexpr uint32_t mosaico_nand_compat_version(){return 0x01040104;}
  constexpr Workspace* allocateWorkspace(){++allocations;if(allocationFail)return nullptr;memory={};return &memory;}
  constexpr void releaseWorkspace(Workspace*){++frees;}
- constexpr ColdWorkspace* allocateColdWorkspace(){++allocations;if(allocationFail)return nullptr;coldMemory={};return &coldMemory;}
- constexpr void releaseColdWorkspace(ColdWorkspace*){++frees;}
+ constexpr LegacyGaugePages* allocateLegacyPages(){++allocations;if(allocationFail)return nullptr;legacyMemory={};return &legacyMemory;}
+ constexpr void releaseLegacyPages(LegacyGaugePages*){++frees;}
  constexpr int gpio_set_level(int,int){++pinChanges;return ESP_OK;}
  constexpr int gpio_config(const gpio_config_t*){++pinChanges;return ESP_OK;}
  constexpr int gpio_reset_pin(int){++pinChanges;return ESP_OK;}
@@ -352,7 +348,7 @@ struct MockReservation {bool available=true;constexpr bool isReady()const{return
 '''
     return prefix+header+r'''
 using namespace MosaicoNandStore;
-namespace cold=mosaico_gauge_cold_store;
+
 struct Fixture {
 '''+source+r'''
 };

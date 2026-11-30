@@ -105,10 +105,10 @@ static_assert(cases());
         backend=SOURCE.split('    bool exitCfg() {',1)[1].split('    bool reseal()',1)[0]
         self.assertEqual(backend.count('gauge_exit_config()'),1)
         for forbidden in ('gauge_delay_ms(', 'gauge_control(', 'gauge_access_word(', 'lock_guard', 'nvs_', 'writeParameter('):self.assertNotIn(forbidden,backend)
-        exit_code=SOURCE.split('bool gauge_exit_config()',1)[1].split('bool gauge_write_field(',1)[0]
+        exit_code=SOURCE.split('bool gauge_exit_config(',1)[1].split('bool gauge_write_field(',1)[0]
         self.assertIn('gauge_control(GaugeCommand::ExitReinit)',exit_code)
         self.assertIn('gauge_wait_config(false)',exit_code)
-        wait=SOURCE.split('bool gauge_wait_config(',1)[1].split('bool gauge_exit_config()',1)[0]
+        wait=SOURCE.split('bool gauge_wait_config(',1)[1].split('bool gauge_exit_config(',1)[0]
         self.assertIn('gauge_delay_ms(2000)',wait)
         coordinator=(ROOT/'main/hal/mosaico/mosaico_fcc_limit_repair_model.h').read_text()
         self.assertIn('b.exitCfg()',coordinator)

@@ -129,7 +129,7 @@ constexpr bool cases(){
 static_assert(cases(),"normal65 uses observed config, read failure stops capture, legacy expectation unchanged");
 ''')
   method=source.split('bool Hal::gaugeThresholdAudit(',1)[1].split('bool Hal::gaugeThresholdAuditField(',1)[0]
-  self.assertIn('normalTarget65?normal_gauge_fence_locked():scale_boot_fence_locked()',method)
+  self.assertIn('privileged&&!normal_gauge_fence_locked()',method)
   self.assertIn('gauge_load_normal_target(normalTarget)==ESP_OK&&normalTarget==mosaico_gauge::NominalMah',method)
   self.assertIn('backend.normalTarget65=normalTarget65',method)
   self.assertIn('if(!normalTarget65){',backend)

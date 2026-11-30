@@ -1,9 +1,9 @@
 """Execute real bounded predispatch handlers on RV32; no SDK/device access."""
 import hashlib,json,os,struct,subprocess,sys,tempfile,unittest,zlib
 from pathlib import Path
-import test_mosaico_gauge_cold_console as base
+import test_mosaico_gauge_scale_backend as base
 ROOT=base.ROOT
-RUN=ROOT/'artifacts/serial-stack-budget-tests'
+RUN=ROOT/'.artifacts/mosaico/serial-stack-budget-tests'
 SOURCE=ROOT/'main/debug/serial_debug.cpp'
 
 SUPPORT=base.SUPPORT.split('static bool forceUartDeny',1)[0]+r'''
@@ -122,7 +122,7 @@ class StackBudgetTests(unittest.TestCase):
             temp=Path(td)
             for name in ('cstdint','cstddef','array','cstring'):(temp/name).write_text(base.HEADERS[name])
             src=temp/'console.cpp';src.write_text(code);elf=RUN/'console.elf'
-            cmd=[str(base.CLANG),'--target=riscv32-unknown-elf','-march=rv32im','-mabi=ilp32','-std=c++20','-O1','-fstack-usage','-ffunction-sections','-fdata-sections','-fno-builtin','-fno-exceptions','-fno-rtti','-nostdinc++','-nostdlib','-I'+str(temp),'-I'+str(ROOT/'main/hal/mosaico'),str(src),'--ld-path='+str(base.CLANG.parent/'ld.lld.exe'),'-Wl,--gc-sections','-Wl,-e,_start','-Wl,-Ttext=0x10000','-o',str(elf)]
+            cmd=[str(base.CLANG),'--target=riscv32-unknown-elf','-march=rv32im','-mabi=ilp32','-std=c++20','-O1','-fstack-usage','-ffunction-sections','-fdata-sections','-fno-builtin','-fno-exceptions','-fno-rtti','-nostdinc++','-nostdlib','-I'+str(temp),'-I'+str(ROOT/'main/hal/mosaico'),str(src),'--ld-path='+str(base.CLANG.parent/('ld.lld.exe' if os.name=='nt' else 'ld.lld')),'-Wl,--gc-sections','-Wl,-e,_start','-Wl,-Ttext=0x10000','-o',str(elf)]
             result=subprocess.run(cmd,capture_output=True,text=True,env={**os.environ,'TMP':str(temp),'TEMP':str(temp)})
             (RUN/'compile.log').write_text(result.stdout+result.stderr);self.assertEqual(result.returncode,0,str(RUN/'compile.log'))
         sys.path.insert(0,str(ROOT/'.artifacts/tools/unicorn-2.1.4-private-001/package'))
@@ -194,7 +194,7 @@ extern "C" {volatile int test_results[8];void __attribute__((noinline,used)) tes
             temp=Path(td)
             for name in ('cstdint','cstddef','cstring'):(temp/name).write_text(base.HEADERS[name])
             src=temp/'printf.cpp';src.write_text(('#define MOSAICO_BOARD 1\n' if mosaico else '')+support+body+checks);elf=RUN/('printf.elf' if mosaico else 'printf-nonmosaico.elf')
-            cmd=[str(base.CLANG),'--target=riscv32-unknown-elf','-march=rv32im','-mabi=ilp32','-std=c++20','-O1','-fstack-usage','-ffunction-sections','-fdata-sections','-fno-builtin','-fno-exceptions','-fno-rtti','-nostdinc++','-nostdlib','-I'+str(temp),'-I'+str(ROOT/'main/hal/mosaico'),str(src),'--ld-path='+str(base.CLANG.parent/'ld.lld.exe'),'-Wl,--gc-sections','-Wl,-e,_start','-Wl,-Ttext=0x10000','-o',str(elf)]
+            cmd=[str(base.CLANG),'--target=riscv32-unknown-elf','-march=rv32im','-mabi=ilp32','-std=c++20','-O1','-fstack-usage','-ffunction-sections','-fdata-sections','-fno-builtin','-fno-exceptions','-fno-rtti','-nostdinc++','-nostdlib','-I'+str(temp),'-I'+str(ROOT/'main/hal/mosaico'),str(src),'--ld-path='+str(base.CLANG.parent/('ld.lld.exe' if os.name=='nt' else 'ld.lld')),'-Wl,--gc-sections','-Wl,-e,_start','-Wl,-Ttext=0x10000','-o',str(elf)]
             result=subprocess.run(cmd,capture_output=True,text=True,env={**os.environ,'TMP':str(temp),'TEMP':str(temp)})
             (RUN/('printf-compile.log' if mosaico else 'printf-nonmosaico-compile.log')).write_text(result.stdout+result.stderr);self.assertEqual(result.returncode,0,str(RUN/'printf-compile.log'))
         sys.path.insert(0,str(ROOT/'.artifacts/tools/unicorn-2.1.4-private-001/package'))
@@ -230,21 +230,22 @@ void* heap_caps_calloc(size_t n,size_t size,int caps){++allocations;if(n!=1||siz
 '''+dump+r'''
 extern "C" int run_case(int id){consoleStack=nullptr;consoleStackAttempted=false;allocations=capsFault=outputs=0;oom=id==2;currentTask=&ownerTag;currentHwm=4000;
  consoleStackObserve(ConsoleStackTag::Outside,0,false);
- if(id==2){oom=false;consoleStackObserve(ConsoleStackTag::Cold,1,true);return consoleStack||allocations!=1||capsFault?1:0;}
+ if(id==2){oom=false;consoleStackObserve(ConsoleStackTag::Settings,1,true);return consoleStack||allocations!=1||capsFault?1:0;}
  if(!consoleStack||allocations!=1||capsFault||consoleStack->count)return 2;
  if(id==0){currentHwm=3900;consoleStackObserve(ConsoleStackTag::Outside,0,false);currentHwm=3800;consoleStackObserve(ConsoleStackTag::Status,1,true);currentHwm=3700;consoleStackObserve(ConsoleStackTag::Status,2,true);return consoleStack->count!=3||consoleStack->events[0].tag!=ConsoleStackTag::Outside||consoleStack->events[1].stage!=1||consoleStack->events[2].stage!=2||consoleStack->events[2].before!=3800||consoleStack->events[2].after!=3700||!consoleStack->events[2].uart?3:0;}
  if(id==1){for(unsigned i=0;i<40;++i){currentHwm-=10;consoleStackObserve(ConsoleStackTag::Other,2,false);}if(consoleStack->count!=16||consoleStack->sequence!=40||consoleStack->events[consoleStack->head].sequence!=25)return 4;auto before=*consoleStack;SerialDebug console;console.dumpStackEvents();return outputs!=17||memcmp(&before,consoleStack,sizeof(before))||allocations!=1?5:0;}
  if(id==3){currentTask=&foreignTag;currentHwm=3500;consoleStackObserve(ConsoleStackTag::Other,1,true);if(consoleStack->count||consoleStack->last!=4000)return 6;currentTask=&ownerTag;consoleStackObserve(ConsoleStackTag::Network,2,false);return consoleStack->count!=1||consoleStack->events[0].tag!=ConsoleStackTag::Network?7:0;}
- if(id==4){currentHwm=3800;consoleStackObserve(ConsoleStackTag::Cold,2,false);const auto seq=consoleStack->sequence;currentHwm=3000;consoleStackObserve(ConsoleStackTag::Budget,2,false);consoleStackObserve(ConsoleStackTag::Outside,0,false);if(consoleStack->count!=2||consoleStack->sequence!=seq+1||consoleStack->events[1].tag!=ConsoleStackTag::Budget||consoleStack->last!=3000||currentHwm!=3000)return 8;outputs=0;SerialDebug console;console.dumpStackEvents();consoleStackObserve(ConsoleStackTag::Budget,2,false);return outputs!=3||consoleStack->count!=2||consoleStack->sequence!=seq+1?12:0;}
- if(id==5){char line[]="debug secretssid password_hidden";char original[sizeof(line)]{};memcpy(original,line,sizeof(line));if(consoleStackCommand(line)!=ConsoleStackTag::Other||memcmp(line,original,sizeof(line)))return 9;if(consoleStackCommand("debugx gauge-cold")!=ConsoleStackTag::Outside||consoleStackCommand("dbg")!=ConsoleStackTag::Outside||consoleStackCommand("debug stack-budgetx")!=ConsoleStackTag::Other||consoleStackCommand(" \tdebug\t sleep-io CONFIRM")!=ConsoleStackTag::SleepIo)return 10;for(unsigned i=0;i<=unsigned(ConsoleStackTag::Settings);++i)if(std::strlen(consoleStackName(static_cast<ConsoleStackTag>(i)))>20)return 11;return 0;}
+ if(id==4){currentHwm=3800;consoleStackObserve(ConsoleStackTag::Settings,2,false);const auto seq=consoleStack->sequence;currentHwm=3000;consoleStackObserve(ConsoleStackTag::Budget,2,false);consoleStackObserve(ConsoleStackTag::Outside,0,false);if(consoleStack->count!=2||consoleStack->sequence!=seq+1||consoleStack->events[1].tag!=ConsoleStackTag::Budget||consoleStack->last!=3000||currentHwm!=3000)return 8;outputs=0;SerialDebug console;console.dumpStackEvents();consoleStackObserve(ConsoleStackTag::Budget,2,false);return outputs!=3||consoleStack->count!=2||consoleStack->sequence!=seq+1?12:0;}
+ if(id==5){char line[]="debug secretssid password_hidden";char original[sizeof(line)]{};memcpy(original,line,sizeof(line));if(consoleStackCommand(line)!=ConsoleStackTag::Other||memcmp(line,original,sizeof(line)))return 9;if(consoleStackCommand("debugx status")!=ConsoleStackTag::Outside||consoleStackCommand("dbg")!=ConsoleStackTag::Outside||consoleStackCommand("debug stack-budgetx")!=ConsoleStackTag::Other||consoleStackCommand(" \tdebug\t sleep-io CONFIRM")!=ConsoleStackTag::SleepIo)return 10;for(unsigned i=0;i<=unsigned(ConsoleStackTag::Settings);++i)if(std::strlen(consoleStackName(static_cast<ConsoleStackTag>(i)))>20)return 11;return 0;}
  return 0;}
 extern "C" {volatile int test_results[6];void __attribute__((noinline,used)) test_done(){for(;;){asm volatile("");}}void _start(){for(int i=0;i<6;++i)test_results[i]=run_case(i);test_done();}}
 '''
+        RUN.mkdir(parents=True,exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='attribute-stack-',dir=RUN) as td:
             temp=Path(td)
             for name in ('cstdint','cstddef','cstring'):(temp/name).write_text(base.HEADERS[name])
             src=temp/'attribute.cpp';src.write_text(code);elf=RUN/'attribute.elf'
-            cmd=[str(base.CLANG),'--target=riscv32-unknown-elf','-march=rv32im','-mabi=ilp32','-std=c++20','-O1','-fstack-usage','-ffunction-sections','-fdata-sections','-fno-builtin','-fno-exceptions','-fno-rtti','-nostdinc++','-nostdlib','-I'+str(temp),str(src),'--ld-path='+str(base.CLANG.parent/'ld.lld.exe'),'-Wl,--gc-sections','-Wl,-e,_start','-Wl,-Ttext=0x10000','-o',str(elf)]
+            cmd=[str(base.CLANG),'--target=riscv32-unknown-elf','-march=rv32im','-mabi=ilp32','-std=c++20','-O1','-fstack-usage','-ffunction-sections','-fdata-sections','-fno-builtin','-fno-exceptions','-fno-rtti','-nostdinc++','-nostdlib','-I'+str(temp),str(src),'--ld-path='+str(base.CLANG.parent/('ld.lld.exe' if os.name=='nt' else 'ld.lld')),'-Wl,--gc-sections','-Wl,-e,_start','-Wl,-Ttext=0x10000','-o',str(elf)]
             result=subprocess.run(cmd,capture_output=True,text=True,env={**os.environ,'TMP':str(temp),'TEMP':str(temp)})
             (RUN/'attribute-compile.log').write_text(result.stdout+result.stderr);self.assertEqual(result.returncode,0,str(RUN/'attribute-compile.log'))
         sys.path.insert(0,str(ROOT/'.artifacts/tools/unicorn-2.1.4-private-001/package'))

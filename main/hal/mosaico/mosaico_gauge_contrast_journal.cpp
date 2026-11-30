@@ -23,8 +23,7 @@ bool writeSlot(void* c,unsigned slot,const Blob& b){
     return nvs_set_blob(h.value,nvsSlotKeys[slot],b.data(),b.size())==ESP_OK;
 }
 bool commit(void* c){return nvs_commit(static_cast<Handle*>(c)->value)==ESP_OK;}
-bool capacity(void*,size_t& available){nvs_stats_t stats{};if(nvs_get_stats(nullptr,&stats)!=ESP_OK)return false;available=stats.available_entries;return true;}
-Store store(Handle& h){return {&h,readSlot,writeSlot,commit,capacity};}
+Store store(Handle& h){return {&h,readSlot,writeSlot,commit};}
 }
 Status loadNvs(const std::array<uint8_t,6>& mac,Workspace& w){
     Handle h{};const auto e=nvs_open(nvsNamespace,NVS_READONLY,&h.value);

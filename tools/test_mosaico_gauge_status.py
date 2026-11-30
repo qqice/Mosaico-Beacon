@@ -121,7 +121,7 @@ static_assert(cases());
         boot=SOURCE.split('Hal::GaugeBootReloadStatus Hal::gaugeBootReload(',1)[1].split('void Hal::',1)[0]
         self.assertIn('(operation & 0x20)',boot)
         self.assertIn('!gauge_boot_info.attempted',boot)
-        self.assertLess(boot.index('gauge_diagnostic_locked(gauge_boot_before'),boot.index('gauge_store_reload(latch'))
+        self.assertLess(boot.index('gauge_diagnostic_locked(gauge_boot_before'),boot.index('gauge_boot_info.attempted = true'))
         self.assertIn('gauge_boot_info.status==Status::Deferred || gauge_boot_after.phase',boot)
         self.assertEqual(boot.count('gauge_diagnostic_locked(gauge_boot_after'),1)
         self.assertEqual(boot.count('gauge_diagnostic_locked(gauge_boot_before'),1)

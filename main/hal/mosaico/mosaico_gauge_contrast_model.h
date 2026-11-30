@@ -18,8 +18,6 @@ struct Record {
     Phase phase=Phase::Original;Arm arm=Arm::C;Raw source{};
 };
 inline constexpr uint32_t canonicalSourceCrc=0x70a767beU;
-inline constexpr uint64_t firmwareLeaseMs=720000,hostLeaseMs=660000;
-inline constexpr bool physicalUnitsTrusted=false;
 // Exact original public131 from actual-public131-backup.json, not a guessed
 // factory profile. Sorted layout widths determine packing; unused bytes are 0.
 inline constexpr Raw sourceFixture={
@@ -47,24 +45,6 @@ constexpr Raw targetRaw(const Record& r){
         const auto n=rawOffset(i);out[n]=uint8_t(v>>8);out[n+1]=uint8_t(v);}
     return out;
 }
-enum class Image:uint8_t {Invalid,Original,Target,Mixed,Unexpected};
-struct Observation {Raw raw{};bool authenticated=false,sealed=false,cfg0=false;};
-constexpr Image classify(const Record& r,const Observation& o){
-    if(!shape(r)||!o.authenticated)return Image::Invalid;
-    const auto target=targetRaw(r);bool original=true,applied=true;
-    for(size_t i=0;i<recovery::fieldCount;++i){bool a=true,b=true;const auto n=rawOffset(i);
-        for(size_t j=0;j<recovery::layout[i].width;++j){a&=o.raw[n+j]==r.source[n+j];b&=o.raw[n+j]==target[n+j];}
-        if(!a&&!b)return Image::Unexpected;
-        original&=a;applied&=b;}
-    return original?Image::Original:applied?Image::Target:Image::Mixed;
-}
-// The full field must equal original OR this arm's own derived target. No byte
-// mixing, other-arm target, or unowned/third value can ever authorize a write.
-constexpr bool writable(const Record& r,const Observation& o,uint16_t address,bool restoring){
-    const auto image=classify(r,o);
-    return owned(address)&&image!=Image::Invalid&&image!=Image::Unexpected&&
-        (restoring?r.phase!=Phase::Original:r.phase==Phase::Pending);
-}
 constexpr bool transition(const Record& a,const Record& b){
     if(!shape(a)||!shape(b)||a.mac!=b.mac||!recovery::sameIdentity(a.identity,b.identity)||a.source!=b.source||
        a.generation==UINT32_MAX||b.generation!=a.generation+1||a.epoch==UINT64_MAX||b.epoch!=a.epoch+1)return false;
@@ -75,33 +55,4 @@ constexpr bool transition(const Record& a,const Record& b){
         (a.phase==Phase::Applied&&b.phase==Phase::Restoring)||
         (a.phase==Phase::Restoring&&b.phase==Phase::Original);
 }
-struct Lease {uint64_t startedMs=0;Arm arm=Arm::C;bool begun=false;};
-constexpr bool beginLease(Lease& l,Arm arm,uint64_t now){if(l.begun||!validArm(arm))return false;l={now,arm,true};return true;}
-constexpr bool leaseActive(const Lease& l,Arm arm,uint64_t now){return l.begun&&l.arm==arm&&now>=l.startedMs&&now-l.startedMs<firmwareLeaseMs;}
-constexpr bool restoreRequired(const Record& r,const Observation& o){return shape(r)&&(r.phase!=Phase::Original||classify(r,o)!=Image::Original);}
 } // namespace mosaico_gauge_contrast
-
-namespace mosaico_gauge_contrast_trial {
-enum class Result {Blocked,Applied,Restored,FailedClosed};
-// Backend must revalidate the full source/own-target observation before keys,
-// and before each owned write via writable(). intent is durable NVS+readback;
-// complete requires sealed/CFG0 authenticated full131 and durable final phase.
-// admit(false) checks leaseActive on the total per-arm firmware lease, not a
-// renewable timer. Restore is never blocked by an expired apply deadline.
-template<class Backend> constexpr Result restore(Backend& b){
-    b.revoke();
-    if(!b.admit(true)||!b.intent(true)){b.protect();return Result::FailedClosed;}
-    if(!b.open(true)||!b.observe(true)||!b.enter()||!b.write(true)||!b.verify(true)||
-       !b.exit()||!b.seal()||!b.final(true)||!b.complete(true)){b.protect();return Result::FailedClosed;}
-    // Intentionally no publish(): nominal65 is not physical-unit attestation.
-    return Result::Restored;
-}
-template<class Backend> constexpr Result apply(Backend& b){
-    if(!b.admit(false))return Result::Blocked;
-    b.revoke();
-    if(!b.intent(false))return Result::FailedClosed; // no keys before Pending
-    if(!b.open(false)||!b.observe(false)||!b.enter()||!b.write(false)||!b.verify(false)||
-       !b.exit()||!b.seal()||!b.final(false)||!b.complete(false))return restore(b);
-    return Result::Applied;
-}
-} // namespace mosaico_gauge_contrast_trial

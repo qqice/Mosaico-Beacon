@@ -24,7 +24,6 @@ if(MOSAICO_BOARD)
         "hal/ble/codex_micro_ble.cpp" "hal/ble/hid_gatt_compat.cpp"
         "hal/utils/button/Button_Class.cpp" "hal/utils/settings/settings.cc")
     list(APPEND APP_SRCS "hal/mosaico/mosaico_factory_scale_journal.cpp" "hal/mosaico/mosaico_gauge_contrast_journal.cpp"
-        "hal/mosaico/mosaico_gauge_cold_crypto.cpp"
         "hal/mosaico/mosaico_official_gauge.cpp" "hal/mosaico/mosaico_official_gauge_driver.c"
         "hal/mosaico/vendor/bq27220/bq27220_data_memory.c")
 else()

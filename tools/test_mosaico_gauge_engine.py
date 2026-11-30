@@ -103,12 +103,14 @@ static_assert(cases());
 
     def test_reply_bound(self):
         # Execute the actual production format literals through the native CRT.
-        import ctypes,re
+        import ctypes,os,re
         source=(ROOT/'main/debug/serial_debug.cpp').read_text()
         command=source.split('if (std::strcmp(command, "gauge-engine")',1)[1].split('if (std::strcmp(command, "gauge-mode")',1)[0]
         formats=re.findall(r'std::snprintf\(details(?:\+n)?,[^;]*?"([^"\n]*)"',command)
         self.assertEqual(len(formats),3)
-        crt=ctypes.CDLL('msvcrt');sprintf=crt._snprintf;sprintf.restype=ctypes.c_int
+        sprintf=ctypes.CDLL('msvcrt')._snprintf if os.name=='nt' else ctypes.CDLL(None).snprintf
+        sprintf.argtypes=[ctypes.c_void_p,ctypes.c_size_t,ctypes.c_char_p]
+        sprintf.restype=ctypes.c_int
         U=ctypes.c_uint;P=ctypes.c_char_p
         for ok in (True,False):
             # Even FAIL can carry complete raw blocks; exercise maximal numeric

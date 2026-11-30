@@ -31,11 +31,9 @@ constexpr recovery::Binding binding(const std::array<uint8_t,6>& mac){
     recovery::Binding b{};for(size_t i=0;i<6;++i)b.bytes[i]=mac[i];return b;
 }
 constexpr bool shape(const Record& r){
-    const auto& s=r.snapshot;recovery::Context c{};
-    c.identity=s.identity;c.binding=binding(r.mac);c.layoutId=recovery::Layout::Public131V1;
-    c.sourceCrcAttested=c.reviewedTargetAttested=true;
     // MAC must be nonzero, unicast, not a locally invented opaque binding.
-    return !(r.mac[0]&1)&&recovery::validate(s,c)==recovery::Error::None;
+    return !(r.mac[0]&1)&&recovery::validSnapshot(r.snapshot)&&
+        recovery::sameBinding(r.snapshot.binding,binding(r.mac));
 }
 // Digest includes each canonical key, width and exact used/zero-padded raw bytes.
 constexpr uint32_t imageDigest(const Record& r,bool target){
@@ -152,8 +150,8 @@ template<class Backend> constexpr Status saveInto(Backend& store,const Record& n
     if(!admission.gaugeTransactionHeld||!admission.otaLeaseHeld||!admission.stableVoltage)return Status::Rejected;
     auto& encoded=work.encoded;if(!encode(next,encoded))return Status::Rejected;
     loadInto(store,next.mac,work);const auto& old=work.loaded;unsigned slot=0;
-    if(old.status==Status::Missing){if(next.snapshot.generation!=1||next.snapshot.phase!=recovery::Phase::Original)return Status::Rejected;}
-    else if(old.status==Status::Ready){if(!transition(old.records[size_t(old.selected)],next))return Status::Rejected;slot=1-unsigned(old.selected);}
+    if(next.snapshot.phase!=recovery::Phase::Restoring && next.snapshot.phase!=recovery::Phase::Original)return Status::Rejected;
+    if(old.status==Status::Ready){if(!transition(old.records[size_t(old.selected)],next))return Status::Rejected;slot=1-unsigned(old.selected);}
     else return old.status;
     if(!store.write(slot,encoded))return Status::WriteFailed;
     if(!store.commit())return Status::CommitFailed;

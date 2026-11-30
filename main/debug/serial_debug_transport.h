@@ -90,18 +90,15 @@ inline bool uartAllowed(const char* command) {
     // Same staged UI operations; parser SHA binding and OTA power checks remain.
     if (!std::strcmp(command, "ota-check") || !std::strcmp(command, "ota-download") ||
         !std::strcmp(command, "ota-install") || !std::strcmp(command, "ota-reboot")) return true;
-    if (!std::strcmp(command, "gauge-cold")) return true;
     if (!std::strcmp(command, "ota-health")) return true;
     if (!std::strcmp(command, "heap-policy")) return true;
     if (!std::strcmp(command, "stack-budget")) return true;
-    if (!std::strcmp(command, "gauge-contrast")) return true;
-    if (!std::strcmp(command, "gauge-factory-scale")) return true;
     // Its observed-page subcommand remains readonly and in the same CRC-framed
     // early factory parser; no new top-level or mutation authorization.
     // Bounded, default-OFF RAM lease; parser retains duty/OTA safety checks.
     if (!std::strcmp(command, "bankpulse")) return true;
 #endif
-    const char* allowed[] = {"help", "lan-tcp", "hw-rx", "tsf-probe", "twt-keepalive", "twt", "rx-observe", "wifi-rx", "rx-ingress", "derp-tx-budget", "ping", "status", "debug-transport", "ota-status", "ota-maintenance", "ota-bypass", "runtime-restart", "panic", "sessions", "clock", "motion", "network", "idle-runtime", "display-settings", "settings", "standby-sleep", "touch-sleep", "idle-wait", "sleep-io", "display-idle-frequency", "display-clocks", "display-test-frequency", "syslog", "gauge-factory-audit", "gauge-native-recovery", "gauge-scale", "gauge-mode", "gauge-engine", "gauge", "gauge-trace", "gauge-thresholds", "gauge-profile-field", "gauge-public-extra-field", "nand-dma", "nand-probe", "nand-store", "gauge-charge", "gauge-capacity-test", "gauge-profile", "gauge-fcc-status", "gauge-boot", "gauge-selftest", "dot-selftest", "quota-selftest", "quota-view", "quota", "tailscale", "tailscale-crypto", "network-selftest", "standby-dim", "display-lock", "display-wake", "display", "power", "power-refresh", "history", "history-selftest", "boot", "selftest", "controls", "protocol", "mic", "inputs", "ui", "transport", "perf", "cancel"};
+    const char* allowed[] = {"help", "lan-tcp", "hw-rx", "tsf-probe", "twt-keepalive", "twt", "rx-observe", "wifi-rx", "rx-ingress", "derp-tx-budget", "ping", "status", "debug-transport", "ota-status", "ota-maintenance", "ota-bypass", "runtime-restart", "panic", "sessions", "clock", "motion", "network", "idle-runtime", "display-settings", "settings", "standby-sleep", "touch-sleep", "idle-wait", "sleep-io", "display-idle-frequency", "display-clocks", "display-test-frequency", "syslog", "gauge-mode", "gauge-engine", "gauge", "gauge-trace", "gauge-thresholds", "gauge-profile-field", "gauge-public-extra-field", "nand-dma", "nand-probe", "nand-store", "gauge-charge", "gauge-capacity-test", "gauge-profile", "gauge-fcc-status", "gauge-boot", "gauge-selftest", "dot-selftest", "quota-selftest", "quota-view", "quota", "tailscale", "tailscale-crypto", "network-selftest", "standby-dim", "display-lock", "display-wake", "display", "power", "power-refresh", "history", "history-selftest", "boot", "selftest", "controls", "protocol", "mic", "inputs", "ui", "transport", "perf", "cancel"};
     for (const char* item : allowed) if (!std::strcmp(command, item)) return true;
     return false;
 }

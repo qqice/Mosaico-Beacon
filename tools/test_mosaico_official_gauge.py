@@ -290,7 +290,7 @@ struct Harness {
  uint16_t finalOp=0xa6,finalDc=65,finalFcc=65,normal_gauge_target=0;
  uintptr_t gauge=7;
  template<class... Args> constexpr void format(Args...) {}
- constexpr void gauge_legacy_cache_init_locked() {}
+ constexpr bool legacy_gauge_scanned(){return true;}
  constexpr bool gaugeScaleTrialActive(){return hold;}
  constexpr bool capacity_consume_once(){++consumes;bool a=armed;armed=false;return a;}
  constexpr bool gauge_identity(){++identityReads;return identity;}

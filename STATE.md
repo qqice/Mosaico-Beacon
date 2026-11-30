@@ -57,3 +57,4 @@ IDF_PY_BUILD_JOBS=2 CMAKE_BUILD_PARALLEL_LEVEL=1 /usr/bin/time -p python3 "$IDF_
 - Mac 事发期间未观察到服务重启；OTA 仅监听 Tailnet，Mac 与设备处于不同 LAN 网段，客户端每个分块新建 TCP，经 DERP 时更易受链路波动影响。重试前优先恢复并验证 Tailnet 直连。
 - USB CDC：`python3 tools/mosaico_ota_update.py --port COM12`；maintenance 加 `--maintenance-sha <SHA256> --expected-version <版本>`，`--log <新文件>` 可选且独占写入。旧供电参数仅兼容保留；UART 不给板供电。
 - Wave 1 P0（`2f59e2e`、`80d2329`）：清理假 TTL、手动 OTA 死 API、文本夹具与死抓包装载器；保留验签、USB 会话及 Flash 检查、旧 `autoinstall` 读取。macmini IDF v6.1.1 S31 完整构建退出 0（121.88 秒，日志 `.artifacts/mosaico/wave1/build.log`）；102 项通过、1 项缺私有 CST92xx 参考而跳过。未签名、未发布或上板。
+- Wave 2 P1：移除历史实验前向写入/签名和两个 quota 薄层；保留正常遥测与 `normal_mah` 两字段。旧 GSJ2/GSJ3/GCT1/GCC1 只读识别，`debug gauge-legacy-recovery restore CONFIRM` 仅 CDC 单次恢复可信旧记录；GCC1 必须与 GCT1 配对，损坏/未知保持阻断。IDF v6.1.1 S31 dual-v2 完整构建退出 0（121.82 秒），App 3,510,784→3,358,576 字节；179 项测试全过，证据 `.artifacts/mosaico/wave2/final-build/verification.txt`。未发布或上板。

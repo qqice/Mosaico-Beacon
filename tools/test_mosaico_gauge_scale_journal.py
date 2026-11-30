@@ -7,10 +7,12 @@ import tempfile
 import unittest
 
 ROOT=Path(__file__).resolve().parents[1]
-RUN_DIR=ROOT/'artifacts'/'gauge-scale-journal-tests'/datetime.now(timezone.utc).strftime('run-%Y%m%dT%H%M%S%fZ')
+RUN_DIR=ROOT/'.artifacts'/'gauge-scale-journal-tests'/datetime.now(timezone.utc).strftime('run-%Y%m%dT%H%M%S%fZ')
 CXX=os.environ.get('CXX', 'C:/Espressif/tools/riscv32-esp-elf/esp-15.2.0_20251204/riscv32-esp-elf/bin/riscv32-esp-elf-g++.exe')
 FIXTURE=r'''
 #include "mosaico_gauge_scale_journal.h"
+#include "mosaico_factory_scale_storage_model.h"
+#include "mosaico_gauge_contrast_journal_model.h"
 using namespace mosaico_gauge_scale_journal;
 constexpr Record sample(){Record r{};r.mac={0x24,1,2,3,4,5};auto& s=r.snapshot;
  s.identity={0x0220,3,4};s.binding=binding(r.mac);s.layoutId=recovery::Layout::Public131V1;
@@ -71,9 +73,14 @@ static_assert(test());
 constexpr bool test(){Fake f{};auto r=sample();
  if(load(f,r.mac).status!=Status::Missing)return false;
  if(save(f,r,{})!=Status::Rejected||f.writes)return false;
- if(save(f,r,admission)!=Status::Ready)return false;
+ if(save(f,r,admission)==Status::Ready||f.writes)return false; // Cannot create legacy experiments.
+ encode(r,f.disk[0]);f.exists[0]=true;
  auto l=load(f,r.mac);if(l.status!=Status::Ready||l.selected!=0)return false;
- for(auto phase:{recovery::Phase::Pending,recovery::Phase::Applied,recovery::Phase::Restoring,recovery::Phase::Original}){
+ auto pending=advance(r,recovery::Phase::Pending);
+ if(save(f,pending,admission)!=Status::Rejected||f.writes)return false;
+ encode(pending,f.disk[1]);f.exists[1]=true;r=advance(pending,recovery::Phase::Applied);
+ encode(r,f.disk[0]);
+ for(auto phase:{recovery::Phase::Restoring,recovery::Phase::Original}){
   auto next=advance(r,phase);if(save(f,next,admission)!=Status::Ready)return false;
   l=load(f,r.mac);if(l.status!=Status::Ready||l.records[size_t(l.selected)].snapshot.phase!=phase)return false;r=next;}
  auto bad=advance(r,recovery::Phase::Pending);bad.snapshot.fields[1].original[0]^=1;
@@ -96,14 +103,14 @@ static_assert(test());
  def test_storage_powerloss_failures_never_overwrite_last_good(self):
   self.compile(r'''
 constexpr bool test(){for(unsigned fault=0;fault<5;++fault){Fake f{};auto r=sample();
- if(save(f,r,admission)!=Status::Ready)return false;
+ encode(r,f.disk[0]);f.exists[0]=true;
  const auto original=f.disk[0];f.writes=0;
  if(fault==0)f.writeFail=true;
  if(fault==1)f.commitFail=true;
  if(fault==2)f.torn=true;
  if(fault==3)f.readbackFail=true;
  if(fault==4)f.io=true;
- auto next=advance(r,recovery::Phase::Pending);const auto status=save(f,next,admission);
+ auto next=advance(r,recovery::Phase::Restoring);const auto status=save(f,next,admission);
  const Status expected[]={Status::WriteFailed,Status::CommitFailed,Status::ReadbackFailed,Status::ReadbackFailed,Status::IoError};
  if(status!=expected[fault]||f.disk[0]!=original)return false;
  f.readbackFail=false;f.io=false;const auto l=load(f,r.mac);
@@ -115,17 +122,17 @@ static_assert(test());
  def test_workspace_scratch_alias_and_corrupt_either_slot(self):
   self.compile(r'''
 constexpr bool test(){Fake f{};Workspace w{};w.scratch=sample();
- if(saveInto(f,w.scratch,admission,w)!=Status::Ready)return false;
+ encode(w.scratch,f.disk[0]);f.exists[0]=true;
  if(loadInto(f,w.scratch.mac,w)!=Status::Ready)return false;
  if(saveInto(f,w.loaded.records[0],admission,w)!=Status::Rejected)return false;
- w.scratch=advance(w.loaded.records[0],recovery::Phase::Pending);
+ w.scratch=advance(w.loaded.records[0],recovery::Phase::Restoring);
  if(saveInto(f,w.scratch,admission,w)!=Status::Ready)return false;
  const auto mac=w.scratch.mac;
  if(loadInto(f,mac,w)!=Status::Ready||w.loaded.selected!=1)return false;
  for(unsigned broken=0;broken<2;++broken){auto g=f;g.disk[broken][70]^=1;
   const auto preserved=g.disk[1-broken];const auto writes=g.writes;
   if(loadInto(g,mac,w)!=Status::Corrupt||w.loaded.selected!=-1||!w.loaded.valid[1-broken]||w.loaded.valid[broken])return false;
-  w.scratch=advance(sample(),recovery::Phase::Pending);
+  w.scratch=advance(sample(),recovery::Phase::Restoring);
   if(saveInto(g,w.scratch,admission,w)!=Status::Corrupt||g.writes!=writes||g.disk[1-broken]!=preserved)return false;
  }
  return true;}
@@ -157,4 +164,65 @@ int nvs_commit(nvs_handle_t);
    result=subprocess.run([CXX,'-std=c++20','-S','-I'+str(ROOT/'main/hal/mosaico'),str(td/'sizes.cpp'),'-o',str(logdir/'sizes.s')],capture_output=True,text=True)
    (logdir/'sizes.log').write_text(result.stdout+result.stderr)
    self.assertEqual(result.returncode,0)
+ def test_other_legacy_journals_decode_and_restore_only(self):
+  self.compile(r'''
+namespace f=mosaico_factory_scale_journal;
+namespace c=mosaico_gauge_contrast_journal;
+template<class Blob,class Result> struct Pair {
+ std::array<Blob,2> pages{};bool exists[2]{};
+ unsigned writes=0;
+ constexpr Result read(unsigned i,Blob& b) {
+  if(!exists[i])return Result::Missing;
+  b=pages[i];return Result::Present;
+ }
+ constexpr bool write(unsigned i,const Blob& b){++writes;pages[i]=b;exists[i]=true;return true;}
+ constexpr bool commit(){return true;}
+};
+constexpr bool testAll(){
+ using P=recovery::Phase;
+ auto source=sample();auto& s=source.snapshot;
+ f::Record factory{f::factory::Profile::Factory3000RollbackToNominal65Virtual130,source.mac,s};
+ size_t off=0;
+ for(auto& field:factory.snapshot.fields){
+  for(unsigned i=0;i<4;++i)field.original[i]=field.target[i]=0;
+  for(unsigned i=0;i<field.width;++i)field.original[i]=field.target[i]=c::sourceFixture[off++];
+  for(auto owned:f::factory::changes)if(owned.address==field.address)
+   for(unsigned i=0;i<field.width;++i)field.target[i]=uint8_t(owned.after>>(8*(field.width-i-1)));
+ }
+ f::StorageWorkspace fw{};Pair<f::Blob,f::ReadResult> fs{};
+ if(f::loadInto(fs,source.mac,fw)!=f::Status::Missing||
+    f::saveInto(fs,factory,{true,true,true},fw)==f::Status::Ready||fs.writes)return false;
+ if(!f::encode(factory,fs.pages[0],fw.codec))return false;
+ fs.exists[0]=true;
+ factory.snapshot.phase=P::Pending;++factory.snapshot.generation;++factory.snapshot.epoch;
+ if(f::saveInto(fs,factory,{true,true,true},fw)!=f::Status::Rejected||fs.writes)return false;
+ if(!f::encode(factory,fs.pages[1],fw.codec))return false;
+ fs.exists[1]=true;
+ if(f::loadInto(fs,source.mac,fw)!=f::Status::Ready||fw.loaded.selected!=1)return false;
+ factory.snapshot.phase=P::Restoring;++factory.snapshot.generation;++factory.snapshot.epoch;
+ if(f::saveInto(fs,factory,{true,true,true},fw)!=f::Status::Ready||fs.writes!=1)return false;
+ fs.pages[1][66]^=1;
+ if(f::loadInto(fs,source.mac,fw)!=f::Status::Corrupt)return false;
+
+ c::Record contrast{};contrast.mac=source.mac;contrast.generation=1;contrast.epoch=1;
+ contrast.source=c::sourceFixture;
+ c::Workspace cw{};Pair<c::Blob,c::ReadResult> cs{};
+ if(c::loadInto(cs,source.mac,cw)!=c::Status::Missing||
+    c::saveInto(cs,contrast,{true,true,true},cw)==c::Status::Ready||cs.writes)return false;
+ if(!c::encode(contrast,cs.pages[0]))return false;
+ cs.exists[0]=true;
+ contrast.phase=P::Pending;++contrast.generation;++contrast.epoch;
+ if(c::saveInto(cs,contrast,{true,true,true},cw)!=c::Status::Rejected||cs.writes)return false;
+ if(!c::encode(contrast,cs.pages[1]))return false;
+ cs.exists[1]=true;
+ if(c::loadInto(cs,source.mac,cw)!=c::Status::Ready||cw.loaded.selected!=1)return false;
+ contrast.phase=P::Restoring;++contrast.generation;++contrast.epoch;
+ if(c::saveInto(cs,contrast,{true,true,true},cw)!=c::Status::Ready||cs.writes!=1)return false;
+ contrast.phase=P::Original;++contrast.generation;++contrast.epoch;
+ if(c::saveInto(cs,contrast,{true,true,true},cw)!=c::Status::Ready||cs.writes!=2)return false;
+ cs.pages[0][66]^=1;
+ return c::loadInto(cs,source.mac,cw)==c::Status::Corrupt && cw.loaded.selected==-1;
+}
+static_assert(testAll());
+''')
 if __name__=='__main__':unittest.main()

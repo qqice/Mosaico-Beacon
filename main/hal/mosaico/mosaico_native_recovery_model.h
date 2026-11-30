@@ -29,10 +29,4 @@ inline uint32_t digest(const Evidence& e){
  auto block=[&](const uint8_t* p,size_t n){for(unsigned j=0;j<4;++j)byte(uint8_t(n>>(8*j)));for(size_t i=0;i<n;++i)byte(p[i]);};
  block(e.reload.data(),28);block(e.cold,48);block(e.runtime,48);return ~c;
 }
-struct Proof {
- bool ready=false,original=false,verified=false,durable=false,complete=false,sameGeneration=false;
- uint32_t sourceCrc=0,generation=0;int64_t preparedUs=0,nowUs=0;
-};
-constexpr bool fresh(const Proof& p){return p.ready&&p.original&&p.verified&&p.durable&&p.complete&&p.sameGeneration&&
- p.sourceCrc==0x91336fc0U&&p.generation&&p.preparedUs>0&&p.nowUs>=p.preparedUs&&p.nowUs-p.preparedUs<=120000000;}
 }

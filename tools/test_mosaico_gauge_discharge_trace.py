@@ -422,6 +422,7 @@ using namespace GaugeDischargeTrace;
 using esp_err_t=int;using nvs_handle_t=int;
 constexpr int ESP_OK=0,ESP_FAIL=-1,ESP_ERR_NVS_NOT_FOUND=1,NVS_READONLY=0,NVS_READWRITE=1;
 struct Hal { struct BatteryTelemetry {
+ bool unitVerified=false;unsigned unitFactor=0;
  bool valid=false,capacityValid=false,temperatureValid=false,nominalConfigured=false;
  uint8_t reportedSoc=0;uint16_t voltageMv=0;
  int16_t currentMa=0,averageCurrentMa=0;
@@ -454,6 +455,7 @@ struct Fixture {
  Hal::BatteryTelemetry telemetry{};
  constexpr bool otaBlocked()const{return ota;}
  constexpr Fixture& GetHAL(){return *this;}
+ constexpr bool gaugeScaleTrialActive() const{return false;}
  constexpr bool gaugeTraceTrySample(Hal::BatteryTelemetry& t){if(!admission)return false;t=telemetry;return true;}
  constexpr int64_t esp_timer_get_time()const{return int64_t(nowMs*1000);}
  struct Clock {bool valid;int64_t epoch;};

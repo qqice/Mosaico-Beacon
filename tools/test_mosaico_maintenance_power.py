@@ -40,7 +40,13 @@ static std::recursive_mutex gauge_transaction_mutex;static std::mutex battery_mu
 struct ScaleRuntime{bool loaded=true,journalEverSeen=false;struct{struct{int selected=0;struct{struct{scale_recovery::Phase phase=scale_recovery::Phase::Original;}snapshot;}records[2];}loaded;}journal;};
 static ScaleRuntime storage,*scale_runtime=&storage;static scale_journal::Status scale_load_status=scale_journal::Status::Ready;
 static bool scale_mutation_in_progress=false,calFault=false,gauge=true;
-bool scale_safety_mismatch_locked(){return calFault;}
+bool normal_gauge_fence_locked(){
+ return !scale_mutation_in_progress&&!calFault&&scale_runtime&&storage.loaded&&
+     ((scale_load_status==scale_journal::Status::Missing&&!storage.journalEverSeen)||
+      (scale_load_status==scale_journal::Status::Ready&&
+       storage.journal.loaded.selected>=0&&storage.journal.loaded.selected<2&&
+       storage.journal.loaded.records[storage.journal.loaded.selected].snapshot.phase==scale_recovery::Phase::Original));
+}
 static native_recovery::Evidence evidenceDisk;
 static unsigned wordCalls=0,identityCalls=0,nvsReads=0,nvsOpens=0;
 static int readError=263,readFault=0,evidenceFault=0,identityFault=0;static unsigned readFaultMask=0;
@@ -133,17 +139,6 @@ return 0;}
  return prefix
 
 class MaintenancePowerTests(unittest.TestCase):
- def test_actual_provider_active_experiment_guards_rv32(self):
-  global FIXTURE,CASES,RESET,RUN
-  fixture,cases,reset,run=FIXTURE,CASES,RESET,RUN
-  hooks='#define MOSAICO_FACTORY_SCALE_RUNTIME\n#define MOSAICO_GAUGE_CONTRAST_RUNTIME\nstatic bool factoryCachedSafe=true,contrastCachedSafe=true;\nbool factory_scale_maintenance_cached_safe_locked(){return factoryCachedSafe;}\nbool contrast_maintenance_cached_safe_locked(){return contrastCachedSafe;}\n'
-  try:
-   FIXTURE=fixture.replace('#include "mosaico_maintenance_power.inc"',hooks+'\n#include "mosaico_maintenance_power.inc"')
-   CASES=list(cases[:5])+[('active_factory','factoryCachedSafe=false;',False,True),('active_contrast','contrastCachedSafe=false;',False,True)]
-   RESET=reset.replace('cacheLocks=0;','cacheLocks=0;factoryCachedSafe=contrastCachedSafe=true;')
-   RUN=run/'active-experiments'
-   self.test_actual_provider_rv32()
-  finally:FIXTURE,CASES,RESET,RUN=fixture,cases,reset,run
  def test_actual_transport_hooks_rv32(self):
   source=(ROOT/'main/hal/mosaico/hal_mosaico.cpp').read_text()
   prefix=transport_fixture(source)
@@ -178,7 +173,7 @@ extern "C" void _start(){for(int i=0;i<6;++i)test_results[i]=run_case(i);test_do
  def test_actual_provider_rv32(self):
   RUN.mkdir(parents=True,exist_ok=True)
   hal=(ROOT/'main/hal/hal.h').read_text();snapshot='struct MaintenancePowerSnapshot {'+hal.split('struct MaintenancePowerSnapshot {',1)[1].split('\n    };',1)[0]+'\n};'
-  native=(ROOT/'main/hal/mosaico/mosaico_native_recovery.inc').read_text();evidence='bool native_read_once('+native.split('bool native_read_once(',1)[1].split('bool native_report(',1)[0]
+  native=(ROOT/'main/hal/mosaico/mosaico_native_recovery.inc').read_text();evidence='bool native_read_once('+native.split('bool native_read_once(',1)[1].rsplit('}',1)[0]
   cases=[]
   for i,(label,setup,expected,noio) in enumerate(CASES):cases.append(f'case {i}:{{{setup}expected={str(expected).lower()};noio={str(noio).lower()};break;}}')
   runner=RESET+MODEL+'''\nstatic int run_case(int id){reset();
@@ -228,7 +223,7 @@ namespace std{inline unsigned locksHeld=0;struct mutex{bool available=true;};str
    for name,s in headers.items():(td/name).write_text(s)
    transport=(ROOT/'main/hal/mosaico/hal_mosaico.cpp').read_text();transport='struct MaintenanceGaugeTransportDiagnostic {'+transport.split('struct MaintenanceGaugeTransportDiagnostic {',1)[1].split('\nbool gauge_read_diagnostic(',1)[0]
    src=td/'power.cpp';src.write_text(FIXTURE.replace('TRANSPORT_DIAGNOSTIC',transport).replace('SNAPSHOT_DECL',snapshot).replace('NATIVE_FUNCTIONS',evidence)+support+runner);elf=RUN/'power.elf'
-   args=[str(base.CLANG),'--target=riscv32-unknown-elf','-march=rv32im','-mabi=ilp32','-std=c++20','-O1','-Wall','-Wextra','-Werror','-Wno-missing-multilib','-Wno-unused-function','-ffunction-sections','-fdata-sections','-fno-builtin','-fno-exceptions','-fno-rtti','-fstack-usage','-nostdinc++','-nostdlib','-I'+str(td),'-I'+str(INC.parent),str(src),'--ld-path='+str(base.CLANG.parent/'ld.lld.exe'),'-Wl,--gc-sections','-Wl,-e,_start','-Wl,-Ttext=0x10000','-o',str(elf)]
+   args=[str(base.CLANG),'--target=riscv32-unknown-elf','-march=rv32im','-mabi=ilp32','-std=c++20','-O1','-Wall','-Wextra','-Werror','-Wno-missing-multilib','-Wno-unused-function','-ffunction-sections','-fdata-sections','-fno-builtin','-fno-exceptions','-fno-rtti','-fstack-usage','-nostdinc++','-nostdlib','-I'+str(td),'-I'+str(INC.parent),str(src),'--ld-path='+str(base.CLANG.parent/('ld.lld.exe' if os.name=='nt' else 'ld.lld')),'-Wl,--gc-sections','-Wl,-e,_start','-Wl,-Ttext=0x10000','-o',str(elf)]
    result=subprocess.run(args,capture_output=True,text=True,env={**os.environ,'TEMP':str(td),'TMP':str(td)});(RUN/'compile.log').write_text(result.stdout+result.stderr);self.assertEqual(result.returncode,0,str(RUN/'compile.log'))
    stack=elf.with_suffix('.su').read_text();(RUN/'stack.log').write_text(stack)
    provider=[line for line in stack.splitlines() if 'tryMaintenancePowerSnapshot' in line]
@@ -264,11 +259,12 @@ namespace std{inline unsigned locksHeld=0;struct mutex{bool available=true;};str
   self.assertIn('config.i2c_port = I2C_NUM_0;',bus)
   self.assertIn('i2c_master_transmit_receive(gauge, &reg, 1, bytes, size, 20)',source)
   src=INC.read_text();model=(INC.parent/'mosaico_maintenance_power_model.h').read_text();ota=(ROOT/'main/ota/mosaico_ota.cpp').read_text()
-  sections=[src[src.index('    if (!gauge)'):src.index('    const int64_t started')],src[src.index('    ok &= word(0x08'):],model[model.index('// SLUUBD4A'):],ota[ota.index('bool maintenancePowerSafe('):ota.index('\nbool ',ota.index('bool maintenancePowerSafe(')+5)]]
-  contrast_guard='#ifdef MOSAICO_GAUGE_CONTRAST_RUNTIME\n    if (!contrast_maintenance_cached_safe_locked())\n        return maintenance_power_reject("contrast_not_cached_stable_original_or_missing");\n#endif\n'
-  self.assertEqual(sections[0].count(contrast_guard),1)
-  sections[0]=sections[0].replace(contrast_guard,'')
-  self.assertEqual([hashlib.sha256(s.encode()).hexdigest() for s in sections],['e49884920b7cd5b15e71b07cd0c902bffbfb41e6c6089b1b4013609ebd8ecaf8', '9a3010a5aa968237178ae2ba77c2d54dd466723cb984ad87a956083b6e595b2b', 'bfba4e2367e9f90fdce84af933337e734a8feb746cc2b3a1f1b74e3c819b21a8', 'bf8b2b912e65442ba538a263d746d89769784ccd1ddefe565b6ffa3f2715f603'])
+  self.assertIn('!normal_gauge_fence_locked()',src)
+  self.assertIn('maintenanceGrant.check(',ota)
+  untouched=src[src.index('    ok &= word(0x08'):],model[model.index('// SLUUBD4A'):]
+  self.assertEqual([hashlib.sha256(s.encode()).hexdigest() for s in untouched],
+      ['9a3010a5aa968237178ae2ba77c2d54dd466723cb984ad87a956083b6e595b2b',
+       'bfba4e2367e9f90fdce84af933337e734a8feb746cc2b3a1f1b74e3c819b21a8'])
   branch=src[src.index('    bool ok = word(0x3a'):src.index('    ok &= word(0x08')]
   self.assertIn('firstError == ESP_ERR_TIMEOUT',branch)
   self.assertIn('MaintenancePowerResult::Busy',branch)

@@ -187,38 +187,12 @@ public:
     PhysicalBatterySnapshot physicalBatteryTelemetry(bool refresh = false);
     // Dedicated UI/OTA copy. Raw telemetry/history are NEVER scaled in place.
     BatteryTelemetry batteryPolicyTelemetry(bool refresh = false);
-    bool gaugeScalePrepare(char* details,size_t size);
-    bool gaugeContrastStatus(char*,size_t);
-    bool gaugeContrastImages(const char*,char*,size_t);
-    bool gaugeContrastPrepare(const char*,char*,size_t);
-    bool gaugeContrastApply(char*,size_t);
-    bool gaugeContrastRestore(char*,size_t);
-    bool gaugeContrastObservedPage(size_t,char*,size_t);
-    bool gaugeFactoryScaleStatus(char* details,size_t size);
-    bool gaugeFactoryScalePrepare(char* details,size_t size);
-    bool gaugeFactoryScaleImages(const char* proof,char* details,size_t size);
-    bool gaugeFactoryScaleApply(char* details,size_t size);
-    bool gaugeFactoryScaleRestore(char* details,size_t size);
-    bool gaugeFactoryScaleObservedField(size_t index,char* details,size_t size);
-    bool gaugeFactoryScaleObservedPage(size_t page,char* details,size_t size);
-    bool gaugeNativeRecoveryEvidence(char* details,size_t size);
-    bool gaugeNativeRecoveryResolve(uint32_t expectedEvidenceCrc,char* details,size_t size);
-    bool gaugeFactoryAuditRevalidate(char* details,size_t size);
-    bool gaugeFactoryAuditRevalidationStatus(char* details,size_t size);
-    bool gaugeFactoryAuditRevalidationField(size_t index,char* details,size_t size);
-    bool gaugeFactoryAuditCapture(char* details,size_t size);
-    bool gaugeFactoryAuditStatus(char* details,size_t size);
-    bool gaugeFactoryAuditField(size_t index,char* details,size_t size);
     bool tryMaintenancePowerSnapshot(MaintenancePowerSnapshot& out, MaintenancePowerResult* result = nullptr);
     bool maintenancePowerStatus(char* details,size_t size) const;
-    bool gaugeScaleStatus(char* details,size_t size);
-    bool gaugeScaleRestorePlan(char* details,size_t size);
-    bool gaugeScaleObservedField(size_t index,char* details,size_t size);
-    bool gaugeScaleImages(const char* proof,char* details,size_t size);
-    bool gaugeScaleApply(char* details,size_t size);
-    bool gaugeScaleRestore(char* details,size_t size);
-    void gaugeScalePoll();
     bool gaugeScaleTrialActive() const;
+    void gaugeLegacyInitialize();
+    bool gaugeLegacyRecovery(bool restore,char* details,size_t size);
+    void gaugeCapacityTestPoll();
     // Nonblocking recorder sample. False means no sample (lock/OTA/gauge gate);
     // true may contain valid=false/temperatureValid=false for an I2C failure.
     bool gaugeTraceTrySample(BatteryTelemetry& sample);
@@ -277,37 +251,8 @@ public:
     BatteryTelemetry batteryTelemetry(bool = false) { return {}; }
     PhysicalBatterySnapshot physicalBatteryTelemetry(bool = false) { return {}; }
     BatteryTelemetry batteryPolicyTelemetry(bool = false) { return {}; }
-    bool gaugeScalePrepare(char*,size_t) { return false; }
-    bool gaugeNativeRecoveryEvidence(char*,size_t) { return false; }
-    bool gaugeNativeRecoveryResolve(uint32_t,char*,size_t) { return false; }
-    bool gaugeFactoryAuditRevalidate(char*,size_t) { return false; }
-    bool gaugeFactoryAuditRevalidationStatus(char*,size_t) { return false; }
-    bool gaugeFactoryAuditRevalidationField(size_t,char*,size_t) { return false; }
-    bool gaugeFactoryAuditCapture(char*,size_t) { return false; }
-    bool gaugeContrastStatus(char*,size_t) { return false; }
-    bool gaugeContrastImages(const char*,char*,size_t) { return false; }
-    bool gaugeContrastPrepare(const char*,char*,size_t) { return false; }
-    bool gaugeContrastApply(char*,size_t) { return false; }
-    bool gaugeContrastRestore(char*,size_t) { return false; }
-    bool gaugeContrastObservedPage(size_t,char*,size_t) { return false; }
-    bool gaugeFactoryScaleStatus(char*,size_t) { return false; }
-    bool gaugeFactoryScalePrepare(char*,size_t) { return false; }
-    bool gaugeFactoryScaleImages(const char*,char*,size_t) { return false; }
-    bool gaugeFactoryScaleApply(char*,size_t) { return false; }
-    bool gaugeFactoryScaleRestore(char*,size_t) { return false; }
-    bool gaugeFactoryScaleObservedField(size_t,char*,size_t) { return false; }
-    bool gaugeFactoryScaleObservedPage(size_t,char*,size_t) { return false; }
-    bool gaugeFactoryAuditStatus(char*,size_t) { return false; }
-    bool gaugeFactoryAuditField(size_t,char*,size_t) { return false; }
     bool tryMaintenancePowerSnapshot(MaintenancePowerSnapshot& out, MaintenancePowerResult* result = nullptr) { out={};if(result)*result=MaintenancePowerResult::Rejected;return false; }
     bool maintenancePowerStatus(char*,size_t) const { return false; }
-    bool gaugeScaleStatus(char*,size_t) { return false; }
-    bool gaugeScaleRestorePlan(char*,size_t) { return false; }
-    bool gaugeScaleObservedField(size_t,char*,size_t) { return false; }
-    bool gaugeScaleImages(const char*,char*,size_t) { return false; }
-    bool gaugeScaleApply(char*,size_t) { return false; }
-    bool gaugeScaleRestore(char*,size_t) { return false; }
-    void gaugeScalePoll() {}
     bool gaugeScaleTrialActive() const { return false; }
     bool gaugeTraceTrySample(BatteryTelemetry&) { return false; }
     bool gaugeSetNominalCapacity(uint16_t, uint16_t, bool, char* reason, size_t reasonSize)

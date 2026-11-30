@@ -14,7 +14,7 @@ class TraceSamplingTests(unittest.TestCase):
             self.assertEqual(r.returncode,0,r.stderr)
     def telemetry(self):
         h=(ROOT/'main/hal/hal.h').read_text()
-        return 'struct BatteryTelemetry {'+h.split('struct BatteryTelemetry {',1)[1].split('    struct MosaicoClockDiagnostics',1)[0]
+        return 'struct BatteryTelemetry {'+h.split('struct BatteryTelemetry {',1)[1].split('\n    };',1)[0]+'\n    };'
     def test_actual_temperature_read_does_not_change_old_validity(self):
         source=(ROOT/'main/hal/mosaico/hal_mosaico.cpp').read_text()
         sample='constexpr void sample_battery_locked('+source.split('void sample_battery_locked(',1)[1].split('\nenum class GaugeCommand',1)[0]
@@ -25,6 +25,7 @@ struct Fake {
  bool gauge=true,battery_valid=false;int64_t battery_sample_us=0;int fail=-1,reads=0;
  Hal::BatteryTelemetry battery_telemetry{};uint8_t battery_soc=0;uint16_t battery_mv=0;int16_t battery_raw_ma=0;
  constexpr int64_t esp_timer_get_time()const{return 10000000;}
+ constexpr bool normal_gauge_fence_locked() const{return true;}
  constexpr bool gauge_word(uint8_t reg,uint16_t& out){
   ++reads;if(reg==fail)return false;
   switch(reg){case 0x2c:out=4;break;case 0x08:out=3803;break;case 0x0c:case 0x14:out=70;break;

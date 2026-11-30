@@ -1,4 +1,4 @@
-// Nonblocking raw read only. In particular, do not call scale_boot_fence_locked:
+// Nonblocking raw read only. In particular, do not scan legacy ledgers:
 // its recovery branch may perform a gauge transaction, or batteryPolicyTelemetry
 // which deliberately rejects an uncalibrated 3000mAh capacity model.
 #include "mosaico_maintenance_power_model.h"
@@ -55,27 +55,8 @@ bool Hal::tryMaintenancePowerSnapshot(MaintenancePowerSnapshot& out, Maintenance
         return maintenance_power_reject("battery_read_busy");
     }
     if (!gauge) return maintenance_power_reject("no_gauge");
-#ifdef MOSAICO_FACTORY_SCALE_RUNTIME
-    // Cached only: even an unchanged historical reason cannot admit a live
-    // Pending/Applied/Restoring/corrupt factory transaction to maintenance OTA.
-#ifdef MOSAICO_GAUGE_CONTRAST_RUNTIME
-    if (!contrast_maintenance_cached_safe_locked())
-        return maintenance_power_reject("contrast_not_cached_stable_original_or_missing");
-#endif
-    if (!factory_scale_maintenance_cached_safe_locked())
-        return maintenance_power_reject("factory_scale_not_cached_stable_original_or_missing");
-#endif
-    if (scale_mutation_in_progress || scale_safety_mismatch_locked() || !scale_runtime ||
-        !scale_runtime->loaded) return maintenance_power_reject("scale_or_calibration_not_safe");
-    // The boot fence already populated this cache. Never initiate/replay a
-    // restore, or mutate the ledger, from an OTA admission read.
-    if (scale_load_status == scale_journal::Status::Ready) {
-        const auto& loaded = scale_runtime->journal.loaded;
-        if (loaded.selected < 0 || loaded.selected > 1 ||
-            loaded.records[size_t(loaded.selected)].snapshot.phase != scale_recovery::Phase::Original)
-            return maintenance_power_reject("scale_recovery_required");
-    } else if (scale_load_status != scale_journal::Status::Missing ||
-               scale_runtime->journalEverSeen) return maintenance_power_reject("scale_ledger_not_safe");
+    // Cached only; OTA must not scan or restore legacy records.
+    if (!normal_gauge_fence_locked())return maintenance_power_reject("legacy_gauge_recovery_required");
     if (gauge_boot_info.status == GaugeBootReloadStatus::Deferred)
         return maintenance_power_reject("boot_gauge_not_checked");
     bool historicalCritical = false;

@@ -56,8 +56,8 @@ template<class Backend> constexpr Status saveInto(Backend& store,const Record& n
     if(!admission.gaugeTransactionHeld||!admission.otaLeaseHeld||!admission.stableVoltage)return fail(work,Status::Rejected);
     auto& encoded=work.encoded;if(!encode(next,encoded,work.codec))return fail(work,Status::Rejected);
     loadInto(store,next.mac,work);const auto& old=work.loaded;unsigned slot=0;
-    if(old.status==Status::Missing){if(next.snapshot.generation!=1||next.snapshot.phase!=recovery::Phase::Original)return fail(work,Status::Rejected);}
-    else if(old.status==Status::Ready){if(!transition(old.records[size_t(old.selected)],next))return fail(work,Status::Rejected);slot=1-unsigned(old.selected);}
+    if(next.snapshot.phase!=recovery::Phase::Restoring && next.snapshot.phase!=recovery::Phase::Original)return fail(work,Status::Rejected);
+    if(old.status==Status::Ready){if(!transition(old.records[size_t(old.selected)],next))return fail(work,Status::Rejected);slot=1-unsigned(old.selected);}
     else return fail(work,old.status);
     if(!store.write(slot,encoded))return fail(work,Status::WriteFailed);
     if(!store.commit())return fail(work,Status::CommitFailed);

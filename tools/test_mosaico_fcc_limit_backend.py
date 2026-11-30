@@ -46,7 +46,6 @@ static_assert(!mosaico_gauge::reasonableFcc(100),"legacy 100 rejected");
         backend='struct GaugeFccBackend {'+source.split('struct GaugeFccBackend {',1)[1].split('\nstruct GaugeThresholdBackend',1)[0]
         status='bool Hal::gaugeFccLimitStatus('+source.split('bool Hal::gaugeFccLimitStatus(',1)[1].split('\nbool Hal::gaugeFccLimitRepair(',1)[0]
         method='bool Hal::gaugeFccLimitRepair('+source.split('bool Hal::gaugeFccLimitRepair(',1)[1].split('\nbool Hal::gaugeReconcileNominal(',1)[0]
-        hook='    // A permanent, authenticated runtime repair profile replaces'+source.split('    // A permanent, authenticated runtime repair profile replaces',1)[1].split('    // Permission begins only AFTER',1)[0]
         self.compile(r'''
 #include <cstdint>
 #include <cstddef>
@@ -66,6 +65,7 @@ void gauge_diagnostic_locked(mosaico_gauge_status::Snapshot&,uint8_t,uint8_t);
 void gauge_engine_locked(mosaico_gauge_engine::Snapshot&,uint8_t,uint8_t);
 struct esp_mutex{};namespace std {struct mutex{};struct recursive_mutex{};template<class T>struct lock_guard{lock_guard(T&){}};}
 std::mutex battery_mutex;std::recursive_mutex gauge_transaction_mutex;
+struct NormalGaugeStorageLease{bool held=true;}; bool normal_gauge_fence_locked();
 using esp_err_t=int;using nvs_handle_t=int;
 constexpr int ESP_OK=0,ESP_ERR_NVS_NOT_FOUND=1,NVS_READONLY=0,NVS_READWRITE=1;
 esp_err_t nvs_open(const char*,int,nvs_handle_t*);esp_err_t nvs_get_blob(nvs_handle_t,const char*,void*,size_t*);
@@ -86,12 +86,7 @@ esp_err_t gauge_load_journal(mosaico_gauge::Journal&,const uint8_t*);
 esp_err_t gauge_load_access(mosaico_gauge::AccessJournal&,const uint8_t*);
 esp_err_t i2c_master_transmit(int,const uint8_t*,size_t,int);
 bool gauge_store_reload(mosaico_gauge::ReloadJournal&,const uint8_t*);
-''' +backend+status+method+r'''
-Hal::GaugeBootReloadStatus actualColdHook(){
- using namespace mosaico_gauge;using Status=Hal::GaugeBootReloadStatus;
- ReloadJournal latch{};auto mac=GetHAL().getFactoryMac();
- auto finish=[](Status s,const char*){return s;};
-'''+hook+'''return Status::Critical;}''')
+''' +backend+status+method)
 
     def test_actual_protective_reseal_faults(self):
         source=(ROOT/'main/hal/mosaico/hal_mosaico.cpp').read_text()
@@ -277,11 +272,7 @@ static_assert(cases(),"actual 120s qualification, failed reads/state/load/gap/ba
         self.assertLess(snapshot.index('if(!gauge_profile_read_stable'),snapshot.index('lastObservedDm=dm'))
         self.assertIn('observedValid=true;',snapshot)
         self.assertIn('cold()?writeParameter(Parameter::Dc,value):reject("runtime_dc_write_forbidden")',b)
-        hook=source.split('// A permanent, authenticated runtime repair profile replaces',1)[1].split('// Permission begins only AFTER',1)[0]
-        self.assertIn('Mode::ColdFactory',hook);self.assertIn('Status::Critical',hook)
-        self.assertIn('ReloadState::Failed',hook);self.assertIn('return finish(',hook)
-        self.assertIn('verifiedRuntimePermission(permission)',hook)
-        self.assertLess(source.index('gauge_boot_info.attempted = true'),source.index('// A permanent, authenticated runtime repair profile replaces'))
+        self.assertLess(source.index('gauge_boot_info.attempted = true'),source.index('const bool verified=gauge_official_apply_locked(capacity'))
         self.assertIn('if(!s.cfg)return s.initialized&&!s.cal',b)
         serial=(ROOT/'main/debug/serial_debug.cpp').read_text()
         cmd=serial.split('if (std::strcmp(command, "gauge-fcc-limit") == 0)',1)[1].split('if (std::strcmp(command, "gauge-profile") == 0)',1)[0]

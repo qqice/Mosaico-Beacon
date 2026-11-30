@@ -39,9 +39,10 @@ class Capacity130Tests(unittest.TestCase):
 
     def test_hook_transport_independence_and_policy(self):
         source=HAL.read_text(encoding='utf8')
-        poll=function((HAL.parent/'mosaico_gauge_scale_trial.inc').read_text(), 'void Hal::gaugeScalePoll()')
-        self.assertTrue(poll.split('{',1)[1].lstrip().startswith('capacity_test_poll();'))
-        active=function((HAL.parent/'mosaico_gauge_scale_trial.inc').read_text(), 'bool Hal::gaugeScaleTrialActive()')
+        poll=function(source, 'void Hal::gaugeCapacityTestPoll()')
+        self.assertIn('capacity_restore_locked(details,sizeof(details))',poll)
+        self.assertIn('GetHAL().gaugeCapacityTestPoll();',(ROOT/'main/main.cpp').read_text())
+        active=function((HAL.parent/'mosaico_gauge_scale_runtime.inc').read_text(), 'bool Hal::gaugeScaleTrialActive()')
         self.assertNotIn('capacity_test',active)
         command=function(source,'bool Hal::gaugeCapacityTest(')
         self.assertIn('using namespace mosaico_gauge;',command)
@@ -70,7 +71,7 @@ class Capacity130Tests(unittest.TestCase):
         source=HAL.read_text(encoding='utf8')
         names=['bool gauge_official_apply_locked(', 'esp_err_t capacity_arm_read(', 'bool capacity_arm_write(',
                'bool capacity_consume_once(', 'bool gauge_official_sealed_locked(', 'bool capacity_safe_locked(', 'bool capacity_restore_locked(',
-               'void capacity_test_poll(', 'bool Hal::gaugeCapacityTest(',
+               'void Hal::gaugeCapacityTestPoll(', 'bool Hal::gaugeCapacityTest(',
                'Hal::GaugeBootReloadStatus Hal::gaugeBootReload(']
         actual=[]
         for name in names:
@@ -80,7 +81,7 @@ class Capacity130Tests(unittest.TestCase):
                 end=body.index('    } diagnosticFinish;')+len('    } diagnosticFinish;')
                 body=body[:begin]+body[end:]
                 body=body.replace('Hal::GaugeBootReloadStatus Hal::gaugeBootReload','GaugeBootReloadStatus boot')
-            body=body.replace('bool Hal::gaugeCapacityTest','bool command')
+            body=body.replace('void Hal::gaugeCapacityTestPoll','void capacity_test_poll').replace('bool Hal::gaugeCapacityTest','bool command')
             body=re.sub(r'std::lock_guard<[^;]+;','',body)
             body=re.sub(r'std::unique_lock<[^;]+;','',body).replace('!transaction.owns_lock()||','')
             body=body.replace('NormalGaugeStorageLease lease;','Lease lease{leaseAvailable};')
@@ -126,7 +127,7 @@ struct Fixture {
  constexpr bool selftest(){return model;}
  constexpr bool gauge_identity(){return readable;}
  constexpr bool gaugeScaleTrialActive(){return oldTrial;}
- constexpr void gauge_legacy_cache_init_locked(){}
+ constexpr bool legacy_gauge_scanned(){return true;}
  constexpr bool gauge_word(int reg,uint16_t& value){
   value=reg==0x3a?op:reg==0x3c?dc:reg==0x12?fcc:reg==0x08?mv:reg==0x06?temp:0;
   return readable;

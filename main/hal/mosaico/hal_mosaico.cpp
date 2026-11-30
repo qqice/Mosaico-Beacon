@@ -37,7 +37,7 @@
 #include "mosaico_gauge_calibration_read_model.h"
 #include "mosaico_gauge_public_extra_read_model.h"
 #include "mosaico_near_full.h"
-#include "mosaico_gauge_cold_runtime.h"
+#include "mosaico_gauge_physical_model.h"
 #include <host/network_quota.h>
 #include <host/mosaico_system_log.h>
 #ifndef MOSAICO_GAUGE_DEFER_ENGINE_DIAGNOSTICS
@@ -257,10 +257,8 @@ std::mutex battery_mutex;
 std::recursive_mutex gauge_transaction_mutex;
 // Implemented in the narrowly scoped runtime include below. All calls own the
 // transaction lock; sample/context access also owns battery_mutex.
-bool scale_boot_fence_locked();
 // Normal capacity maintenance never dispatches an experimental auto-restore.
 bool normal_gauge_fence_locked();
-void gauge_legacy_cache_init_locked();
 struct NormalGaugeStorageLease {
     bool held=false,acquired=false;
     NormalGaugeStorageLease() {
@@ -271,34 +269,7 @@ struct NormalGaugeStorageLease {
     }
     ~NormalGaugeStorageLease(){if(acquired)MosaicoOta::releaseStorageLease();}
 };
-#define MOSAICO_FACTORY_SCALE_RUNTIME 1
-#define MOSAICO_GAUGE_CONTRAST_RUNTIME 1
-#define MOSAICO_GAUGE_COLD_RUNTIME 1
-bool cold_poll_supervisor();
-bool contrast_present_locked();
-bool contrast_boot_fence_locked();
-mosaico_gauge_physical::UnitContext contrast_context_locked();
-bool contrast_poll_locked();
-bool contrast_protected();
-bool contrast_audit_allowed_locked();
-bool contrast_maintenance_original_cached_locked();
-bool contrast_maintenance_cached_safe_locked();
-bool factory_scale_present_locked();
-bool factory_scale_boot_fence_locked();
-mosaico_gauge_physical::UnitContext factory_scale_context_locked();
-void factory_scale_invalidate_locked();
-bool factory_scale_poll_locked();
-bool factory_scale_protected();
-bool factory_scale_audit_allowed_locked();
-size_t factory_scale_reuse_credit_locked();
-bool factory_scale_maintenance_cached_safe_locked();
-bool factory_scale_maintenance_original_cached_locked();
-mosaico_gauge_physical::UnitContext scale_unit_context_locked();
-bool scale_journal_missing_locked();
-void scale_invalidate_context_locked();
-void native_recovery_revoke_locked();
-void native_recovery_check_sample_locked(uint16_t dc,uint16_t fcc,uint16_t op,bool valid);
-bool scale_safety_mismatch_locked();
+bool legacy_gauge_scanned();
 // Private, transaction-mutex owned privilege: only a durable boot intent may
 // enable it. Public manual access/nominal/restore retains its strict policy.
 bool boot_factory_reload_scope = false;
@@ -594,8 +565,6 @@ void gauge_engine_locked(Hal::GaugeEngineSnapshot& out,uint8_t phase,uint8_t out
                          MaintenanceGaugeTransportDiagnostic* diagnostic = nullptr)
 {
     out={};out.sampledUs=esp_timer_get_time();out.phase=phase;out.outcome=outcome;
-    const auto units=scale_unit_context_locked();
-    out.units={units.factor,units.unitEpoch,units.generation,units.verified,uint8_t(units.phase)};
     if(mosaico_gauge_engine::startupDeferred(MOSAICO_GAUGE_DEFER_ENGINE_DIAGNOSTICS,
                                             uint64_t(out.sampledUs)/1000)){
         out.validMask=mosaico_gauge_engine::StartupDeferred;
@@ -656,8 +625,6 @@ void gauge_diagnostic_locked(Hal::GaugeDiagnosticSnapshot& out, uint8_t phase, u
 {
     using namespace mosaico_gauge_status;
     out={}; out.phase=phase; out.outcome=outcome; out.sampledUs=esp_timer_get_time();
-    const auto units=scale_unit_context_locked();
-    out.units={units.factor,units.unitEpoch,units.generation,units.verified,uint8_t(units.phase)};
     if(!gauge)return;
     const auto word=[&](uint8_t reg,uint16_t& value,uint32_t bit) {
         if(gauge_word(reg,value))out.validMask|=bit;
@@ -716,22 +683,7 @@ void sample_battery_locked(bool refresh = false)
                                sample.fullMah <= mosaico_gauge::MaxReasonableFcc &&
                                mosaico_gauge::configExitAccepted(sample.operationStatus) &&
                                ((sample.operationStatus >> 1) & 3) == 3;
-    if(core&&status&&capacities)
-        native_recovery_check_sample_locked(sample.designMah,sample.fullMah,sample.operationStatus,
-                                           sample.valid&&sample.capacityValid);
-    auto units=scale_unit_context_locked();
-    // A RAM-loss/profile/security change revokes this boot's full131 proof.
-    // Transient unreadable samples are invalid, not evidence of a new profile.
-    if(units.verified&&core&&status&&capacities&&
-       (!sample.valid||!sample.capacityValid||sample.designMah!=65*units.factor||
-        sample.fullMah>mosaico_gauge::MaxReasonableFcc*units.factor||
-        !mosaico_gauge::configExitAccepted(sample.operationStatus)||((sample.operationStatus>>1)&3)!=3)){
-        native_recovery_revoke_locked();
-        scale_invalidate_context_locked();units=scale_unit_context_locked();
-    }
-    sample.unitFactor=units.factor;sample.unitEpoch=units.unitEpoch;
-    sample.unitGeneration=units.generation;sample.unitVerified=units.verified;
-    sample.knownSafetyCalibrationMismatch=scale_safety_mismatch_locked();
+    sample.knownSafetyCalibrationMismatch=!normal_gauge_fence_locked();
     battery_telemetry = sample;
     battery_valid = sample.valid;
     if (battery_valid) {
@@ -745,9 +697,6 @@ enum class GaugeCommand : uint16_t { Identity = 0x0001, EnterConfig = 0x0090, Ex
 
 bool gauge_control(GaugeCommand command)
 {
-#ifdef MOSAICO_GAUGE_COLD_RUNTIME
-    if(command!=GaugeCommand::Identity&&!MosaicoGaugeCold::keyWindowAllowed())return false;
-#endif
     // Closed command set: no seal/unseal, security keys, ROM, OTP, calibration,
     // charger controls or arbitrary command interface.
     if (command != GaugeCommand::Identity && command != GaugeCommand::EnterConfig &&
@@ -1035,9 +984,6 @@ enum class AccessWord : uint16_t { UnsealFirst = 0x0414, UnsealSecond = 0x3672, 
 
 bool gauge_access_word(AccessWord word)
 {
-#ifdef MOSAICO_GAUGE_COLD_RUNTIME
-    if(!MosaicoGaugeCold::keyWindowAllowed())return false;
-#endif
     if (word != AccessWord::UnsealFirst && word != AccessWord::UnsealSecond &&
         word != AccessWord::Full && word != AccessWord::Seal) return false;
     const uint16_t value = static_cast<uint16_t>(word);
@@ -1956,16 +1902,6 @@ void Hal::pmic_init()
         return;
     }
     std::lock_guard<std::mutex> lock(battery_mutex);
-    // Passive RAM-only evidence precedes any sample/boot-reload fence. No
-    // access keys, CFG, Seal, parameter writer or NAND operation is used here.
-    // Ordinary Original boots avoid this extra diagnostic read altogether.
-    if (contrast_present_locked() && contrast_protected()) {
-        Hal::GaugeDiagnosticSnapshot standard{};
-        Hal::GaugeEngineSnapshot engine{};
-        gauge_diagnostic_locked(standard, mosaico_gauge_status::BootBefore, 0);
-        gauge_engine_locked(engine, mosaico_gauge_status::BootBefore, 0);
-        MosaicoGaugeCold::earlyPrefetch(standard, engine);
-    }
     sample_battery_locked();
     if (battery_valid) {
         ESP_LOGI(Tag, "BQ27220 read-only: SOC=%u voltage=%u mV raw current=%d mA (no scaling/correction)",
@@ -2308,7 +2244,7 @@ bool Hal::gaugeThresholdAudit(bool privileged,char* details,size_t detailsSize)
     std::lock_guard<std::recursive_mutex> transaction(gauge_transaction_mutex);
     uint16_t normalTarget=0;
     const bool normalTarget65=privileged&&gauge_load_normal_target(normalTarget)==ESP_OK&&normalTarget==mosaico_gauge::NominalMah;
-    if(privileged&&!(normalTarget65?normal_gauge_fence_locked():scale_boot_fence_locked())){if(details&&detailsSize)std::snprintf(details,detailsSize,"blocked_scale_recovery_required");return false;}
+    if(privileged&&!normal_gauge_fence_locked()){if(details&&detailsSize)std::snprintf(details,detailsSize,"blocked_scale_recovery_required");return false;}
     std::lock_guard<std::mutex> battery(battery_mutex);
     gauge_threshold_cached={};gauge_threshold_cached_generation=0;
     gauge_calibration_cached={};
@@ -2482,7 +2418,7 @@ bool Hal::gaugeOcvMeasure(char* details,size_t detailsSize)
     // This outer mutex excludes all gauge mutators, while the backend releases
     // battery_mutex for every one-second watchdog-fed wait so UI reads can run.
     std::lock_guard<std::recursive_mutex> transaction(gauge_transaction_mutex);
-    if(!scale_boot_fence_locked()){if(details&&detailsSize)std::snprintf(details,detailsSize,"blocked_scale_recovery_required");return false;}
+    if(!normal_gauge_fence_locked()){if(details&&detailsSize)std::snprintf(details,detailsSize,"blocked_scale_recovery_required");return false;}
     GaugeOcvBackend backend;
     mosaico_ocv::Coordinator<GaugeOcvBackend> coordinator(backend);
     const auto r=coordinator.run();
@@ -2585,7 +2521,7 @@ bool Hal::gaugeFccLimitStatus(char* details, size_t detailsSize)
 bool Hal::gaugeFccLimitRepair(char* details, size_t detailsSize)
 {
     std::lock_guard<std::recursive_mutex> transaction(gauge_transaction_mutex);
-    if(!scale_boot_fence_locked()){if(details&&detailsSize)std::snprintf(details,detailsSize,"blocked_scale_recovery_required");return false;}
+    if(!normal_gauge_fence_locked()){if(details&&detailsSize)std::snprintf(details,detailsSize,"blocked_scale_recovery_required");return false;}
     GaugeFccBackend backend;
     auto outcome=mosaico_fcc_limit::Result::Rejected;
     if(backend.prepareRuntimeQuietQualification()) {
@@ -2847,7 +2783,9 @@ bool capacity_restore_locked(char* details,size_t size)
     if(ok)std::snprintf(details,size,"%s",capacity_test.outcome);
     return ok;
 }
-void capacity_test_poll()
+} // namespace
+
+void Hal::gaugeCapacityTestPoll()
 {
     if(!capacity_test.restorePending.load(std::memory_order_acquire))return;
     NormalGaugeStorageLease lease;
@@ -2860,7 +2798,6 @@ void capacity_test_poll()
     char details[128]{};
     (void)capacity_restore_locked(details,sizeof(details));
 }
-} // namespace
 
 bool Hal::gaugeCapacityTest(const char* action,char* details,size_t size)
 {
@@ -2923,9 +2860,9 @@ Hal::GaugeBootReloadStatus Hal::gaugeBootReload(char* reason, size_t reasonSize)
         if (reason && reasonSize) std::snprintf(reason, reasonSize, "%s", why);
         return status;
     };
-    // Classify every old ledger before a lease/Original branch can short-circuit.
-    // These loaders read metadata only; they do not replay an experiment.
-    gauge_legacy_cache_init_locked();
+    // NAND DMA is prepared after HAL startup. No normal write can precede
+    // classification of the retained legacy records.
+    if(!legacy_gauge_scanned())return finish(Status::Deferred,"boot_deferred_legacy_ledger_scan");
     // Only Deferred readonly probes may be revisited by the caller's scheduler.
     if (gauge_boot_info.attempted || gauge_boot_info.status != Status::Deferred) {
         if (reason && reasonSize) std::snprintf(reason, reasonSize, "%s", gauge_boot_info.reason);
@@ -3760,73 +3697,22 @@ bool Hal::setDisplayOrientation(uint16_t degrees)
     lvglUnlock(); return true;
 }
 
-// Unit/recovery ledger implementation shares the existing closed gauge transport.
 #include "mosaico_gauge_scale_runtime.inc"
 #include "mosaico_native_recovery.inc"
-#include "mosaico_factory_audit.inc"
-#include "mosaico_factory_scale_runtime.inc"
-#include "mosaico_gauge_contrast_runtime.inc"
-#include "mosaico_gauge_cold_runtime.inc"
 #include "mosaico_maintenance_power.inc"
-
-namespace {
-// Read-only ledger classification. A stable Original is history, not an active
-// capacity owner. Unknown/corrupt/Pending/Applied/Restoring never get ignored.
-void gauge_legacy_cache_init_locked()
-{
-    (void)scale_load_locked();
-    (void)factory_scale_load_locked();
-    (void)contrast_load_locked();
-}
-
-bool normal_gauge_fence_locked()
-{
-    if(!MosaicoGaugeCold::fallbackAllowed()||MosaicoGaugeCold::protectedState())return false;
-    const auto old=scale_load_locked();
-    (void)factory_scale_load_locked();
-    (void)contrast_load_locked();
-    if(!factory_scale_maintenance_cached_safe_locked()||!contrast_maintenance_cached_safe_locked()||
-       scale_mutation_in_progress||scale_safety_mismatch_locked())return false;
-    if(old==scale_journal::Status::Missing)return true;
-    if(old!=scale_journal::Status::Ready||!scale_runtime)return false;
-    const auto& loaded=scale_runtime->journal.loaded;
-    return loaded.selected>=0&&loaded.selected<=1&&
-        loaded.records[size_t(loaded.selected)].snapshot.phase==scale_recovery::Phase::Original;
-}
-bool cold_poll_supervisor()
-{
-    if (!MosaicoGaugeCold::protectedState()) return false;
-    // Preserve OTA -> gauge transaction -> battery order through the entire
-    // dispatch, not just through the planner which requested it.
-    ContrastStorageLease lease;
-    if (!lease.held) return true;
-    std::lock_guard<std::recursive_mutex> transaction(gauge_transaction_mutex);
-    MosaicoGaugeCold::RestoreRequest request{};
-    const bool held = MosaicoGaugeCold::poll(&request);
-    if (request.requested && MosaicoGaugeCold::ownsOperation()) {
-        if (!contrast_restore_locked()) MosaicoGaugeCold::onRestoreFailed();
-    }
-    return held;
-}
-}
 
 Hal::PhysicalBatterySnapshot Hal::physicalBatteryTelemetry(bool refresh)
 {
     std::unique_lock<std::recursive_mutex> transaction(gauge_transaction_mutex,std::try_to_lock);
     if(!transaction.owns_lock())return {}; // No UI wait behind quiet diagnostics.
-    const bool allowed=normal_gauge_fence_locked();
     std::lock_guard<std::mutex> battery(battery_mutex);
-    auto context=scale_unit_context_locked();
-    const bool changed=battery_telemetry.unitFactor!=context.factor||
-        battery_telemetry.unitEpoch!=context.unitEpoch||battery_telemetry.unitGeneration!=context.generation;
-    sample_battery_locked(refresh||changed);
+    sample_battery_locked(refresh);
     const auto& t=battery_telemetry;
-    if(!allowed&&!(context.verified&&context.phase==mosaico_gauge_physical::Phase::Applied))context.verified=false;
     mosaico_gauge_physical::SampleMeta meta{t.unitFactor,t.unitEpoch,t.unitGeneration,
         t.valid&&t.capacityValid&&t.unitVerified&&!t.knownSafetyCalibrationMismatch};
     mosaico_gauge_physical::NativeQuantities quantities{t.currentMa,t.averageCurrentMa,
         t.remainingMah,t.fullMah,t.designMah};
-    return mosaico_gauge_physical::makeSnapshot(t,quantities,meta,context);
+    return mosaico_gauge_physical::makeSnapshot(t,quantities,meta,{});
 }
 
 Hal::BatteryTelemetry Hal::batteryPolicyTelemetry(bool refresh)
@@ -3840,7 +3726,7 @@ Hal::BatteryTelemetry Hal::batteryPolicyTelemetry(bool refresh)
         // Stable Original history must not invalidate the user's persisted
         // normal target. Unknown or active experiments never get this fallback.
         const bool legacy=normal_gauge_fence_locked()&&
-            (normal_gauge_target==mosaico_gauge::NominalMah||scale_journal_missing_locked())&&
+            (normal_gauge_target==mosaico_gauge::NominalMah||legacy_states[0]==Ledger::Missing)&&
             !physical.context.verified&&policy.nominalConfigured&&!policy.knownSafetyCalibrationMismatch;
         if(!legacy){policy.valid=false;policy.capacityValid=false;policy.nominalConfigured=false;}
         return policy;

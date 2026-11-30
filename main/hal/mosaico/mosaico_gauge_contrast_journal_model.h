@@ -5,13 +5,6 @@ namespace mosaico_gauge_contrast_journal {
 using namespace mosaico_gauge_contrast;
 inline constexpr size_t headerSize=64,blobSize=320;
 using Blob=std::array<uint8_t,blobSize>;
-// IDF blob: one blob-index entry + ceil(bytes/32) data + one header per
-// chunk. A 320-byte blob can span at most 2 pages/chunks: conservative 13.
-// Two live slots + one replacement + namespace + 16 headroom = 56. No credit
-// from free_entries/reserved space or from presumed erased old records.
-inline constexpr size_t entriesPerBlob=(blobSize+31)/32+3;
-inline constexpr size_t initialRequiredEntries=3*entriesPerBlob+1+16;
-static_assert(blobSize<=384&&initialRequiredEntries==56);
 constexpr bool encode(const Record& r,Blob& b){
     if(!shape(r))return false;
     b={};b[0]='G';b[1]='C';b[2]='T';b[3]='1';bytes::put(b.data()+4,1,2);bytes::put(b.data()+6,blobSize,2);
@@ -45,11 +38,9 @@ struct Store {
     ReadResult (*readFn)(void*,unsigned,Blob&)=nullptr;
     bool (*writeFn)(void*,unsigned,const Blob&)=nullptr;
     bool (*commitFn)(void*)=nullptr;
-    bool (*capacityFn)(void*,size_t&)=nullptr;
     ReadResult read(unsigned i,Blob& b){return readFn?readFn(context,i,b):ReadResult::Error;}
     bool write(unsigned i,const Blob& b){return writeFn&&writeFn(context,i,b);}
     bool commit(){return commitFn&&commitFn(context);}
-    bool available(size_t& n){return capacityFn&&capacityFn(context,n);}
 };
 enum class Status:uint8_t {Missing,Ready,Corrupt,IoError,Ambiguous,Rejected,NoSpace,WriteFailed,CommitFailed,ReadbackFailed};
 struct Loaded {Status status=Status::Missing;std::array<Record,2> records{};std::array<bool,2> valid{};int selected=-1;};
@@ -76,12 +67,8 @@ template<class Backend> constexpr Status saveInto(Backend& store,const Record& n
     if(&next==&w.loaded.records[0]||&next==&w.loaded.records[1]||
        !admission.transactionHeld||!admission.otaLeaseHeld||!admission.stableVoltage||!encode(next,w.encoded))return Status::Rejected;
     loadInto(store,next.mac,w);unsigned slot=0;
-    if(w.loaded.status==Status::Missing){
-        if(next.generation!=1||next.phase!=Phase::Original)return Status::Rejected;
-        size_t n=0;if(!store.available(n))return Status::IoError;
-        if(n<initialRequiredEntries)return Status::NoSpace;
-    }else if(w.loaded.status==Status::Ready){
-        if(!transition(w.loaded.records[size_t(w.loaded.selected)],next))return Status::Rejected;
+    if(next.phase!=Phase::Restoring && next.phase!=Phase::Original)return Status::Rejected;
+    if(w.loaded.status==Status::Ready){if(w.loaded.records[size_t(w.loaded.selected)].phase==Phase::Original||!transition(w.loaded.records[size_t(w.loaded.selected)],next))return Status::Rejected;
         slot=1-unsigned(w.loaded.selected);
     }else return w.loaded.status;
     if(!store.write(slot,w.encoded))return Status::WriteFailed;
