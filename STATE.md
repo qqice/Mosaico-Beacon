@@ -40,3 +40,17 @@ macmini：ESP-IDF Python 3.13.5、自动发现的 RISC-V GCC 15.2.0，三组 2/6
 - Mac 生产配置、AGY 快照、钥匙串与 OTA 签名材料不复制；独立联调按 `docs/macos-service.md`、`docs/antigravity-quota.md` 另行配置。
 - AGY 现用 Mac Orca CLI 的状态栏；Chat/ACP 未验证可上报额度，无新快照时会老化，不能把它当主动轮询。
 - 其余 7 项侦察发现见 [SCOUT.md](SCOUT.md)；本轮未跑全套，无阻塞最小验证的问题。
+
+## 6. macmini 首次完整 S31 OTA 候选构建
+- 固件源码基线 `89fff13`，ESP-IDF `v6.1.1`（`051e4c4`），RISC-V GCC 15.2.0。SPI 同时固定 v6.1/v6.1.1 的 SHA 和独立锚点；依赖校验在临时 Git index 中验证已声明的新增文件并拒绝额外漂移。
+- 从仓库根目录运行；本次将 `89fff13` 用 `git archive` 解到 `$src`，按 `repos.json` 链接仓库内已校验的依赖，避免构建改写主工作树的组件锁文件。
+```sh
+base="$PWD/.artifacts/mosaico/macmini-v6.1.1"; src="$base/src"
+source "$HOME/.espressif/tools/activate_idf_051e4c4.sh"
+unset IDF_SKIP_DEPS
+python3 fetch_repos.py
+printf '%s\n' 'CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.ota6m.proposal.csv"' 'CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y' > "$base/sdkconfig.ota-dual-v2.defaults"
+IDF_PY_BUILD_JOBS=2 CMAKE_BUILD_PARALLEL_LEVEL=1 /usr/bin/time -p python3 "$IDF_PATH/tools/idf.py" --preview -C "$src/boards/mosaico" -B "$base/build" -DIDF_TARGET=esp32s31 "-DSDKCONFIG=$base/sdkconfig" "-DSDKCONFIG_DEFAULTS=$src/boards/mosaico/sdkconfig.defaults;$base/sdkconfig.ota-dual-v2.defaults" "-DPROJECT_VER=0.13.96-macmini-89fff13" build
+```
+- 拉取校验、构建均退出 0；构建耗时 124.47 秒。应用 `$base/build/Stopwatch-Mosaico.bin`（3,511,152 字节），SHA256 `1cc3d2842c79e9be2127d456dfcdbaa0f732c2ce28495a333173c81e4ff8e4c3`；S31、PSRAM-XIP、回滚配置、6 MiB 双槽及烧录产物已离线核验，见 `$base/build.log` 和 `$base/artifact-verification.txt`。
+- Mac 正在提供 R89 `mosaico-dual-v2`，HTTP 401/200、签名及镜像哈希已只读确认。新候选未签名、未发布、未上板；待批准后在 Windows 签名，仅将签名后的包交 Mac 发布，禁止对现有设备直接使用本次的整套 `flash_args`。
