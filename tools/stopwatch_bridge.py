@@ -245,7 +245,7 @@ class AppServerClient:
     def start(self) -> None:
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         try:
-            self._process = subprocess.Popen(
+            process = subprocess.Popen(
                 [str(self._codex_path), "app-server", "--stdio"],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
@@ -257,26 +257,38 @@ class AppServerClient:
                 creationflags=creationflags,
             )
         except OSError as exc:
-            raise BridgeError("Unable to start Codex app-server") from exc
-        self._reader = threading.Thread(target=self._read_loop, name="codex-app-server", daemon=True)
-        self._reader.start()
-        self._request(
-            "initialize",
-            {
-                "clientInfo": {
-                    "name": "stopwatch_micro_usage_bridge",
-                    "title": "Mosaico Beacon Usage Bridge",
-                    "version": "0.1.0",
-                }
-            },
-        )
-        self._notify("initialized", {})
-
-    def _read_loop(self) -> None:
-        process = self._process
-        if process is None or process.stdout is None:
-            return
+            raise BridgeError(f"Unable to start Codex app-server (errno={exc.errno})") from exc
         try:
+            with self._condition:
+                if self._closed or self._process is not None:
+                    self._close_process(process, None)
+                    raise BridgeError("Codex app-server client is already started or closed")
+                self._process = process
+                reader = threading.Thread(target=self._read_loop, args=(process,),
+                                          name="codex-app-server", daemon=True)
+                reader.start()
+                self._reader = reader
+            self._request(
+                "initialize",
+                {
+                    "clientInfo": {
+                        "name": "stopwatch_micro_usage_bridge",
+                        "title": "Mosaico Beacon Usage Bridge",
+                        "version": "0.1.0",
+                    }
+                },
+            )
+            self._notify("initialized", {})
+        except BaseException:
+            # Callers may not yet own the client when initialize fails.
+            if self._process is process:
+                self.close()
+            raise
+
+    def _read_loop(self, process: subprocess.Popen[str]) -> None:
+        try:
+            if process.stdout is None:
+                return
             for line in process.stdout:
                 try:
                     message = json.loads(line)
@@ -291,9 +303,16 @@ class AppServerClient:
                 ):
                     continue
                 with self._condition:
+                    if self._closed:
+                        break
                     self._responses[message["id"]] = message
                     self._condition.notify_all()
+        except OSError:
+            pass
         finally:
+            # TextIOWrapper.close() can wait for an in-progress read; only the
+            # reader closes stdout while it owns the stream.
+            self._close_stream(process.stdout)
             with self._condition:
                 self._closed = True
                 self._condition.notify_all()
@@ -342,24 +361,41 @@ class AppServerClient:
         return normalize_rate_limits(self._request("account/rateLimits/read"))
 
     def close(self) -> None:
-        process = self._process
-        self._closed = True
-        if process is None:
-            return
+        with self._condition:
+            process, reader = self._process, self._reader
+            self._process = self._reader = None
+            self._closed = True
+            self._responses.clear()
+            self._condition.notify_all()
+        if process is not None:
+            self._close_process(process, reader)
+
+    @staticmethod
+    def _close_stream(stream: Any) -> None:
         try:
-            if process.stdin is not None:
-                process.stdin.close()
+            if stream is not None:
+                stream.close()
         except OSError:
             pass
-        if process.poll() is None:
-            process.terminate()
-            try:
-                process.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=3)
-        if self._reader is not None:
-            self._reader.join(timeout=1)
+
+    @classmethod
+    def _close_process(cls, process: subprocess.Popen[str], reader: threading.Thread | None) -> None:
+        cls._close_stream(process.stdin)
+        try:
+            if process.poll() is None:
+                try:
+                    process.terminate()
+                    process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=3)
+                except ProcessLookupError:
+                    process.wait(timeout=3)
+        finally:
+            if reader is None:
+                cls._close_stream(process.stdout)
+            else:
+                reader.join(timeout=1)
 
 
 def discover_port(explicit: str | None) -> str:
