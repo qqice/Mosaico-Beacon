@@ -29,10 +29,9 @@ bool requestReboot();
 // tud_mounted is connection evidence, NOT a physical 5V measurement.
 // USB polling cannot guarantee detection of physical power loss.
 // Maintenance OTA does not sample or gate on gauge/history/calibration.
-// SHA is immutable for this RAM-only transaction. The legacy 30..600 TTL argument
-// remains accepted but does not expire a live, continuously connected USB transaction.
-bool requestMaintenanceUpdate(const char* expectedSha, uint32_t ttlSeconds);
-bool requestMaintenanceReboot(const char* expectedSha, uint32_t ttlSeconds);
+// SHA is immutable for this RAM-only transaction.
+bool requestMaintenanceUpdate(const char* expectedSha);
+bool requestMaintenanceReboot(const char* expectedSha);
 // Host attests SOLE stable external 5V (USB or separately verified V1).
 // Not electrical detection. Synchronous lease covers reply, flush and restart.
 // Never resend on unknown ACK. Historical Failed/Critical remain unchanged.
@@ -41,8 +40,6 @@ bool maintenanceStatus(char* out, size_t length);
 void processLocalRequests(); // Owner only, before radio/network readiness gates.
 bool approveUpdate(const char* expectedSha); // DOWNLOAD only; must match the hash displayed in the caller snapshot.
 void deferUpdate();
-bool setAutomaticInstall(bool enabled);
-bool automaticInstall();
 bool discoverManifest(const char* json); // Network owner: signature verification and read-only discovery.
 bool finishDownload();
 bool installVerified(); // Network owner only, explicit consent or full-pipeline mode; manual flow does not reboot.
@@ -76,8 +73,6 @@ void releaseStorageLease();
 bool currentTaskOwnsStorageLease();
 uint32_t requestAgeMs();
 bool request(); // Existing local bypass: explicit external-power confirmation AND active connected USB.
-bool automaticCheckDue(); // Always false: permanent manual-only discovery policy.
-bool requestAutomatic(const char* manifest);
 bool takeRequest(); // Only the network owner consumes requests and writes images.
 // Network owner only; exact whole-BIN SHA and SDK-verified length, cached this boot.
 bool runningImageDescriptor(VerifiedImageDescriptor& out);

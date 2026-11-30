@@ -1,20 +1,18 @@
 """Offline CST single lease/protocol/failure/OTA fencing fixtures; no devices."""
 from pathlib import Path
-import re,subprocess,tempfile,unittest
+import subprocess,tempfile,unittest
+from test_mosaico_provider_view import find_riscv_gxx
 R=Path(__file__).resolve().parents[1]
-C=sorted(Path('C:/Espressif/tools/riscv32-esp-elf').glob('*/riscv32-esp-elf/bin/riscv32-esp-elf-g++.exe'))
 def function(s,name):
  a=s.index(name);b=s.index('{',a);depth=1;e=b+1
  while depth:depth+=(s[e]=='{')-(s[e]=='}');e+=1
  return s[a:e]
 class TouchSleepTests(unittest.TestCase):
  def compile(self,code,name):
-  if not C:self.skipTest('cross compiler unavailable')
   with tempfile.TemporaryDirectory() as d:
    p=Path(d)/'fixture.cpp';p.write_text(code)
-   q=subprocess.run([str(C[-1]),'-std=c++17','-fsyntax-only','-I'+str(R),str(p)],capture_output=True,text=True)
-   log=R/'.artifacts/mosaico'/('cst-trial-'+name+'.log');log.write_text(q.stdout+q.stderr)
-   self.assertEqual(q.returncode,0,str(log))
+   q=subprocess.run([find_riscv_gxx(),'-std=c++17','-fsyntax-only','-I'+str(R),str(p)],capture_output=True,text=True)
+   self.assertEqual(q.returncode,0,name+'\n'+q.stdout+q.stderr)
  def test_actual_model_protocol_expiry_release_and_single_use(self):
   self.compile(r'''#include "main/host/touch_sleep_model.h"
 using namespace TouchSleep;
@@ -103,8 +101,7 @@ static_assert(cases(),"touch-first and OTA-first fence, nested guards, HTTP inte
   for name in ['bool takeCheckRequest()', 'bool takeRequest()', 'void processLocalRequests()', 'bool installVerified()']:
    body=function(ota,name);prefix=body[:body.index('TouchSleep::OtaAdmission')]
    self.assertIn('return',prefix,name)
-  due=function(ota,'bool automaticCheckDue()');finish=function(ota,'void finishCheck(')
-  self.assertEqual(' '.join(re.sub(r'//[^\n]*','',due).split()),'bool automaticCheckDue() { return false; }')
+  finish=function(ota,'void finishCheck(')
   self.assertIn('TouchSleep::OtaAdmission',function(ota,'bool requestCheck()'))
   manual=function(ota,'bool takeCheckRequest()')
   self.assertIn('checking.store(true); StandbySleep::otaActivity(); publish(UiStage::Checking)',manual)
@@ -113,10 +110,9 @@ static_assert(cases(),"touch-first and OTA-first fence, nested guards, HTTP inte
   self.assertIn('MosaicoOta::finishCheck(downloaded)',network)
  def test_extracted_actual_noop_and_http_busy_lifetime(self):
   ota=(R/'main/ota/mosaico_ota.cpp').read_text()
-  due=function(ota,'bool automaticCheckDue()').replace('bool automaticCheckDue()', 'constexpr bool automaticCheckDue()')
   finish=function(ota,'void finishCheck(').replace('void finishCheck(', 'constexpr void finishCheck(')
   take=function(ota,'bool takeCheckRequest()').replace('bool takeCheckRequest()', 'constexpr bool takeCheckRequest()')
-  snippets=[due,take,finish]
+  snippets=[take,finish]
   for signature in ['bool takeRequest()', 'void processLocalRequests()', 'bool installVerified()']:
    full=function(ota,signature);prefix=full[:full.index('TouchSleep::OtaAdmission')]
    ret='return;' if signature.startswith('void') else 'return true;'
@@ -134,39 +130,34 @@ namespace mosaico_wifi_rx_observer {
  constexpr Snapshot snapshot(){return {false};}
 }
 enum class UiStage{Idle,Checking,Failed,ReadyInstall,WaitingPower,Installing};
+struct StorageAdmission { constexpr explicit operator bool()const{return true;} };
 template<class T>struct Value{T value;constexpr T load()const{return value;}constexpr void store(T x){value=x;}constexpr T exchange(T x){T old=value;value=x;return old;}constexpr operator T()const{return value;}};
 struct Actor {
  TouchSleep::AdmissionModel gate;
  Value<bool> imageReady{false},selected{false},checking{false},checkQueued{false},active{false},approvedRequest{false},pending{false},installQueued{false},rebootQueued{false};
- Value<UiStage> statusStage{UiStage::Idle};Value<const char*> autoState{nullptr};
- int64_t now=0;unsigned guardCalls=0,restoreRequests=0,clockCalls=0,activityCalls=0,publishCalls=0;
+ Value<UiStage> statusStage{UiStage::Idle};
+ unsigned guardCalls=0,restoreRequests=0;
  constexpr bool busy(){return checking.load()||checkQueued.load()||active.load()||approvedRequest.load()||installQueued.load()||rebootQueued.load();}
  constexpr bool admit(){++guardCalls;if(!gate.enterOta()){++restoreRequests;return false;}gate.leaveOta();return true;}
- constexpr int64_t esp_timer_get_time(){++clockCalls;return now;}
- constexpr bool currentReady(){return true;}
- constexpr void otaActivity(){++activityCalls;}
- constexpr void publish(UiStage stage,const char* =nullptr){++publishCalls;statusStage.store(stage);}
+ constexpr void otaActivity(){}
+ constexpr void publish(UiStage stage,const char* =nullptr){statusStage.store(stage);}
 '''+actual+r'''
 };
 constexpr bool cases(){
  Actor a;a.gate.reserveTouch(false);
- if(a.automaticCheckDue()||a.takeCheckRequest()||a.takeRequest()||a.installVerified())return false;
+ if(a.takeCheckRequest()||a.takeRequest()||a.installVerified())return false;
  a.processLocalRequests();if(a.guardCalls||a.restoreRequests)return false;
- // Automatic discovery is permanently inert, even beyond the former hourly cadence.
- for(int i=0;i<10;++i){a.now+=3600000000LL;if(a.automaticCheckDue())return false;}
- if(a.guardCalls||a.restoreRequests||a.clockCalls||a.activityCalls||a.publishCalls||a.checking.load()||a.autoState.load()!=nullptr||a.statusStage.load()!=UiStage::Idle||!a.gate.touchReserved)return false;
+ if(a.checking.load()||a.statusStage.load()!=UiStage::Idle||!a.gate.touchReserved)return false;
  // Actual manual consumer retains its request if touch admission is denied.
  a.checkQueued.store(true);
  if(a.takeCheckRequest()||a.guardCalls!=1||a.restoreRequests!=1||a.checking.load()||!a.checkQueued.load())return false;
  a.gate.releaseTouch();if(!a.takeCheckRequest()||!a.checking.load()||a.checkQueued.load()||a.statusStage.load()!=UiStage::Checking)return false;
  // Same production manual take/finish bodies: HTTP busy outlives the flight token.
- const unsigned guards=a.guardCalls,activities=a.activityCalls,publishes=a.publishCalls;
- if(a.automaticCheckDue()||a.guardCalls!=guards||a.activityCalls!=activities||a.publishCalls!=publishes||!a.checking.load()||a.statusStage.load()!=UiStage::Checking)return false;
  if(a.gate.reserveTouch(a.busy()))return false;
  a.finishCheck(true);if(a.busy()||a.statusStage.load()!=UiStage::Idle)return false;
  return a.gate.reserveTouch(a.busy());
 }
-static_assert(cases(),"automatic discovery never touches lease/state; actual manual take/finish fence HTTP lifetime");
+static_assert(cases(),"unqueued OTA does not acquire touch admission; manual take/finish fence HTTP lifetime");
 ''','actual-ota-probes')
  def test_hal_exact_narrow_wire_deadlines_and_no_gpio_fallback(self):
   hal=(R/'main/hal/mosaico/hal_mosaico.cpp').read_text();source=(R/'main/host/touch_sleep.cpp').read_text()

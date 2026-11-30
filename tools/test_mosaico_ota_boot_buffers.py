@@ -4,18 +4,16 @@ import re
 import subprocess
 import tempfile
 import unittest
+from test_mosaico_provider_view import find_riscv_gxx
 
 R=Path(__file__).resolve().parents[1]
 N=(R/'main/host/network_quota.cpp').read_text()
-COMPILER=Path('C:/Espressif/tools/riscv32-esp-elf/esp-15.2.0_20251204/riscv32-esp-elf/bin/riscv32-esp-elf-g++.exe')
 class BootBufferTests(unittest.TestCase):
  def compile(self,code):
   with tempfile.TemporaryDirectory() as directory:
    source=Path(directory)/'buffers.cpp';source.write_text(code)
-   result=subprocess.run([str(COMPILER),'-std=c++20','-Wall','-Wextra','-Werror','-fsyntax-only','-I'+str(R/'main/host'),str(source)],capture_output=True,text=True)
-   log=R/'artifacts/ota-boot-buffer-tests'/f'{self._testMethodName}.log'
-   log.parent.mkdir(parents=True,exist_ok=True);log.write_text(result.stdout+result.stderr)
-   self.assertEqual(result.returncode,0,str(log))
+   result=subprocess.run([find_riscv_gxx(),'-std=c++20','-Wall','-Wextra','-Werror','-fsyntax-only','-I'+str(R/'main/host'),str(source)],capture_output=True,text=True)
+   self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
  def test_actual_allocator_and_reservation_all_failure_boundaries(self):
   allocator=N.split('struct OtaBufferAllocator {',1)[1].split('};\nOtaBufferAllocator otaBufferAllocator;',1)[0]
@@ -114,29 +112,27 @@ void updatePrefix(){
   self.assertLess(write.index('chunk_not_internal'),write.index('esp_ota_write('))
   manifest=ota.split('bool beginManifest(',1)[1].split('bool writeChunk(',1)[0]
   self.assertIn('validateDescriptor(json, d, error)',manifest)
-  gate='!currentReady() || !(maintenanceMode ? maintenancePowerSafe(true) : downloadPowerSafe())'
-  self.assertIn('if ('+gate+') return reject("prewrite_safety");',manifest)
-  self.assertLess(manifest.index(gate),manifest.index('esp_ota_begin('))
+  self.assertLess(manifest.index('reject("prewrite_safety")'),manifest.index('esp_ota_begin('))
 
  def test_actual_prewrite_gate_both_power_branches(self):
   ota=(R/'main/ota/mosaico_ota.cpp').read_text()
   manifest=ota.split('bool beginManifest(',1)[1].split('bool writeChunk(',1)[0]
-  gate=re.search(r'if \((!currentReady\(\).*?)\) return reject\("prewrite_safety"\);',manifest).group(1)
+  gate=re.search(r'if \(([^\n]+)\) return reject\("prewrite_safety"\);',manifest).group(1)
   self.compile(r'''
 struct Gate {
  bool ready,maintenanceMode,maintenanceSafe,ordinarySafe;
- int readyCalls=0,maintenanceCalls=0,ordinaryCalls=0;bool wrong=false;
+ int readyCalls=0,maintenanceCalls=0,ordinaryCalls=0;
  constexpr bool currentReady(){++readyCalls;return ready;}
- constexpr bool maintenancePowerSafe(bool fresh){++maintenanceCalls;if(!fresh)wrong=true;return maintenanceSafe;}
+ // Production maintenancePowerSafe owns the SDK readiness check.
+ constexpr bool maintenancePowerSafe(){++maintenanceCalls;return currentReady()&&maintenanceSafe;}
  constexpr bool downloadPowerSafe(){++ordinaryCalls;return ordinarySafe;}
  constexpr bool rejected(){return '''+gate+r''';}
 };
 constexpr bool allCases(){
  for(unsigned bits=0;bits<16;++bits){Gate g{bool(bits&1),bool(bits&2),bool(bits&4),bool(bits&8)};
   const bool expected=!g.ready||!(g.maintenanceMode?g.maintenanceSafe:g.ordinarySafe);
-  if(g.rejected()!=expected||g.readyCalls!=1||g.wrong)return false;
-  if(!g.ready&&(g.maintenanceCalls||g.ordinaryCalls))return false;
-  if(g.ready&&(g.maintenanceCalls!=(g.maintenanceMode?1:0)||g.ordinaryCalls!=(g.maintenanceMode?0:1)))return false;
+  if(g.rejected()!=expected||g.readyCalls!=1)return false;
+  if(g.maintenanceCalls!=g.maintenanceMode||g.ordinaryCalls!=(!g.maintenanceMode&&g.ready))return false;
  }
  return true;
 }

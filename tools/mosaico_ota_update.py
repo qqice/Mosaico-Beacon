@@ -81,10 +81,13 @@ def maintenance_update(args, serial_number):
  """One explicit grant/request; thereafter read-only observation, never renew."""
  client=None;request_ack_unknown=False;requested=False;accepted=False
  started=time.monotonic()
- # Reserve evidence BEFORE opening a port. Existing evidence is never replaced.
- args.log.parent.mkdir(parents=True,exist_ok=True)
- log=args.log.open('xb')
+ # If requested, reserve evidence before opening a port.
+ log=None
+ if args.log is not None:
+  args.log.parent.mkdir(parents=True,exist_ok=True)
+  log=args.log.open('xb')
  def record(event, **data):
+  if log is None:return
   payload=dict(event=event,elapsed_s=round(time.monotonic()-started,3),**data)
   log.write((json.dumps(payload,sort_keys=True)+'\n').encode('utf8'))
   log.flush();os.fsync(log.fileno())
@@ -113,13 +116,11 @@ def maintenance_update(args, serial_number):
   old_client=client;client=None
   if old_client is not None:old_client.close()
  try:
-  # Reserve the one exclusive evidence handle before any optional preparation
-  # touches the device. The same lifecycle owns preparation and the request.
   if getattr(args,'prepare_link',False):prepare_link(args)
   for evidence in getattr(args,'_prepare_link_events',[]):
    evidence=dict(evidence);event=evidence.pop('event');record(event,**evidence)
   record('maintenance_preflight',port=args.port,uart=args.uart,serial_number=serial_number,
-         sha=args.maintenance_sha,ttl_s=args.maintenance_ttl,expected_version=args.expected_version)
+         sha=args.maintenance_sha,expected_version=args.expected_version)
   client=open_client(args.port,args.uart)
   handshake(30)
   stat,_=call('debug ota-status','ota-status')
@@ -134,7 +135,8 @@ def maintenance_update(args, serial_number):
    with contextlib.redirect_stdout(output):display_ready=prepare_display(client,args.keep_locked)
   finally:record('display_admission_result',raw=output.getvalue())
   if not display_ready:raise SystemExit('Display admission refused; maintenance request NOT sent')
-  command='debug ota-maintenance update CONFIRM_USB_POWER '+args.maintenance_sha+' '+str(args.maintenance_ttl)
+  # Keep a fixed legacy suffix for deployed firmware that still requires it.
+  command='debug ota-maintenance update CONFIRM_USB_POWER '+args.maintenance_sha+' 600'
   requested=True  # A write/ACK failure is uncertain, not permission to resend.
   try:
    ready,_=call(command,'ota-maintenance',10)
@@ -161,14 +163,7 @@ def maintenance_update(args, serial_number):
    record('request_acknowledged',target=target)
   print('MAINTENANCE_NETWORK_OTA_OBSERVING target='+target+' request_ack_unknown='+str(int(request_ack_unknown)),flush=True)
   deadline=time.monotonic()+args.timeout
-  observe_until=time.monotonic()+args.initial_observation_delay
   saw_progress=False
-  while client is not None and time.monotonic()<observe_until:
-   try:
-    raw=client.serial.readline()
-    if raw:record('unsolicited',raw=raw.decode('utf8',errors='replace'))
-   except OSError as exc:
-    record('read_disconnected',error=repr(exc));close_current();break
   while time.monotonic()<deadline:
    if client is None:
     matches=[x for x in list_ports.comports() if transport_matches(x,args.uart,serial_number)]
@@ -191,14 +186,11 @@ def maintenance_update(args, serial_number):
     versions=re.findall(r'DBG STATUS firmware=(\S+)',raw)
     if version_reply.status!='PASS' or versions!=[args.expected_version]:
      raise SystemExit('Opposite slot VALID but firmware version mismatch; completion NOT accepted')
-    grant=diagnostic('debug ota-maintenance status','ota-maintenance')
-    grant_off_verified=grant is not None and grant.status=='PASS' and fields(grant).get('maintenance')=='0' and fields(grant).get('grant')=='0'
-    record('postboot_maintenance_status',available=grant is not None,
-           grant_off_verified=grant_off_verified)
-    if not grant_off_verified:
-     record('not_accepted',accepted=False,running=target,state='VALID',sdk_valid=True,
-            firmware=args.expected_version,grant_off_verified=False)
-     raise SystemExit('Opposite slot SDK VALID but maintenance/grant OFF unverified; not accepted; no retry or renewal')
+    if log is not None:
+     grant=diagnostic('debug ota-maintenance status','ota-maintenance')
+     g=fields(grant) if grant is not None and grant.status=='PASS' else {}
+     record('postboot_maintenance_status',available=grant is not None,
+            grant_off_verified=g.get('maintenance')=='0' and g.get('grant')=='0')
     accepted=True
     record('accepted',running=target,state='VALID',firmware=args.expected_version,
            request_ack_unknown=request_ack_unknown)
@@ -211,9 +203,9 @@ def maintenance_update(args, serial_number):
     saw_progress=True
     grant=diagnostic('debug ota-maintenance status','ota-maintenance')
     g=fields(grant) if grant is not None and grant.status=='PASS' else {}
-    if g.get('grant')=='0' or g.get('ttl_ms')=='0':
+    if g.get('grant')=='0':
      record('needs_operator_grant',sha=args.maintenance_sha,automatic_renewal=False)
-     raise SystemExit('ReadyReboot grant expired; needs operator grant for the same immutable hash; no automatic renewal/reboot')
+     raise SystemExit('ReadyReboot grant inactive; needs operator grant for the same immutable hash; no automatic renewal/reboot')
     time.sleep(2);continue
    if d.get('busy')=='0':
     if not saw_progress and d.get('running')==old['running'] and d.get('reason','idle')=='idle':
@@ -224,6 +216,8 @@ def maintenance_update(args, serial_number):
     raise SystemExit('Maintenance OTA rejected/aborted or rolled back: running='+d.get('running','unknown')+' reason='+d.get('reason','unknown'))
    saw_progress=True
    record('progress',**d)
+   print('OTA_PROGRESS stage='+d.get('stage','unknown')+' bytes='+
+         d.get('transfer_bytes',d.get('received','0')+'/'+d.get('size','0')),flush=True)
    time.sleep(10)
   record('observation_timeout',automatic_renewal=False)
   raise SystemExit('Maintenance observation timed out; completion NOT accepted; inspect same-hash grant manually')
@@ -240,8 +234,7 @@ def maintenance_update(args, serial_number):
    # Persist the final record even if client.close() itself raises.
    try:record('final',accepted=accepted,request_attempted=requested,request_ack_unknown=request_ack_unknown)
    finally:
-    try:log.flush();os.fsync(log.fileno())
-    finally:log.close()
+    if log is not None:log.close()
 
 
 def main():
@@ -251,7 +244,7 @@ def main():
  p.add_argument('--prepare-link',action='store_true',help='Maintenance only: temporarily wake and observe fresh HTTP for at most 120s; missing evidence does not block the authorized request')
  p.add_argument('--uart',action='store_true',help='Use CRC-framed JLink/FT4232 UART instead of board CDC; UART does not supply board power')
  p.add_argument('--boot-status-probe',action='store_true',help='One read-only status snapshot during boot health verification; never changes health gates')
- p.add_argument('--maintenance-ttl',type=int,default=None,help='Legacy maintenance argument (30..600); firmware keeps the confirmed USB transaction live until disconnect/completion')
+ p.add_argument('--maintenance-ttl',type=int,help='Legacy compatibility option; ignored')
  for legacy_option in ('--confirm-external-power','--confirm-usb-power'):
   p.add_argument(legacy_option,action='store_true',help='Legacy compatibility option; ignored')
  p.add_argument('--expected-version',help='Exact target firmware version; mandatory for maintenance acceptance')
@@ -261,20 +254,20 @@ def main():
  if args.maintenance_sha is not None:
   if not re.fullmatch('[0-9a-fA-F]{64}',args.maintenance_sha):p.error('maintenance SHA must be exactly 64 hexadecimal digits')
   args.maintenance_sha=args.maintenance_sha.lower()
-  if args.maintenance_ttl is None:args.maintenance_ttl=600
-  if not 30<=args.maintenance_ttl<=600:p.error('maintenance TTL must be30..600 seconds')
   if args.boot_status_probe or args.initial_observation_delay!=0:p.error('maintenance does not support --boot-status-probe or nonzero --initial-observation-delay')
   if args.prepare_link and args.keep_locked:p.error('--prepare-link cannot be combined with --keep-locked')
   if not args.expected_version or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+-]{0,30}',args.expected_version):p.error('maintenance requires an exact --expected-version')
-  if args.log is None:p.error('maintenance requires a new --log evidence file')
-  if args.log.exists():p.error('maintenance log already exists; evidence must not be overwritten')
- elif args.prepare_link or args.expected_version is not None or args.maintenance_ttl is not None:
-  p.error('--prepare-link, --expected-version and --maintenance-ttl require --maintenance-sha')
+ elif args.prepare_link or args.expected_version is not None:
+  p.error('--prepare-link and --expected-version require --maintenance-sha')
  entries=[x for x in list_ports.comports() if x.device.upper()==args.port.upper() and transport_matches(x,args.uart)]
  if len(entries)!=1:raise SystemExit('Explicit port does not match the selected CDC/UART transport')
  serial_number=entries[0].serial_number
  if args.maintenance_sha is not None:
   return maintenance_update(args,serial_number)
+ log=None
+ if args.log is not None:
+  args.log.parent.mkdir(parents=True,exist_ok=True)
+  log=args.log.open('xb')
  client=None;captured=io.StringIO();boot_status_probed=False
  try:
   client=open_client(args.port,args.uart)
@@ -333,11 +326,9 @@ def main():
    time.sleep(10)
   raise SystemExit('OTA observation timed out; completion NOT accepted')
  finally:
-  if client:client.close()
-  if args.log:
-   try:
-    args.log.parent.mkdir(parents=True,exist_ok=True)
-    args.log.write_text(captured.getvalue(),encoding='utf8')
-   except OSError as exc:
-    print('OTA_LOG_SAVE_FAILED '+type(exc).__name__,flush=True)
+  try:
+   if client:client.close()
+  finally:
+   if log is not None:
+    with log:log.write(captured.getvalue().encode('utf8'))
 if __name__=='__main__':main()

@@ -2025,8 +2025,8 @@ void NetworkQuota::run()
         }
 #ifdef MOSAICO_BOARD
         if (GetTailnetQuota().enabled()) noteStartup(7);
-        // Reuse an already-online quota window. Do not wake radios just for OTA.
-        if (MosaicoOta::takeCheckRequest() || MosaicoOta::automaticCheckDue()) {
+        // Only an explicitly queued check may discover OTA releases.
+        if (MosaicoOta::takeCheckRequest()) {
             mosaico_rx_observer::request(false);
             mosaico_rx_observer::service(false);
             mosaico_rx_ingress::request(false);

@@ -214,11 +214,9 @@ bool currentReady()
     return exactSlot(running) && layoutSafe() &&
         esp_ota_get_state_partition(running, &state) == ESP_OK && state == ESP_OTA_IMG_VALID;
 }
-bool maintenancePowerSafe(bool fresh = false, uint32_t endBytes = 0)
+bool maintenancePowerSafe()
 {
-    // Compatible call signature; USB maintenance intentionally performs NO HAL
-    // gauge/I2C read, capacity/calibration/profile or historical-Failed check.
-    (void)fresh; (void)endBytes;
+    // USB maintenance performs no gauge/I2C or historical-Failed check.
     const auto* running = esp_ota_get_running_partition();
     const auto* boot = esp_ota_get_boot_partition();
     if (!maintenanceMode || !running || !boot || !currentReady()) {
@@ -358,8 +356,12 @@ bool requestLocked(bool automatic, bool preserveAge = false, bool maintenance = 
     TouchSleep::OtaAdmission touchGuard; if(!touchGuard)return false;
     if (active.load() || approvedRequest.load() || imageReady || selected.load()) return false;
     refreshRequestUiBinding(maintenance ? maintenanceGrant.sha : approvedHash);
-    if (!currentReady()) return reject("running_or_layout_not_ready");
-    if (!(maintenance ? maintenancePowerSafe(true) : downloadPowerSafe())) return reject("gauge_not_valid_sealed_cfg0_cal0");
+    if (maintenance) {
+        if (!maintenancePowerSafe()) return reject("maintenance_admission_power");
+    } else {
+        if (!currentReady()) return reject("running_or_layout_not_ready");
+        if (!downloadPowerSafe()) return reject("gauge_not_valid_sealed_cfg0_cal0");
+    }
     automaticMode = automatic;
     fullFallbackUsed=false; deltaTransfer=false; transferReceived=transferSize=0;
     { std::lock_guard<std::mutex> uiGuard(snapshotLock); ui.deltaTransfer=false; ui.transferReceived=ui.transferSize=0; }
@@ -613,7 +615,7 @@ bool maintenanceDenied(const char* message)
     return false;
 }
 }
-bool requestMaintenanceUpdate(const char* expectedSha, uint32_t ttlSeconds)
+bool requestMaintenanceUpdate(const char* expectedSha)
 {
     StorageAdmission storageAdmission; if(!storageAdmission)return false;
 #ifdef MOSAICO_NAND_STORE
@@ -625,17 +627,15 @@ bool requestMaintenanceUpdate(const char* expectedSha, uint32_t ttlSeconds)
     const auto* running=esp_ota_get_running_partition();
     const auto* boot=esp_ota_get_boot_partition();
     const auto usbState=mosaico_console_usb_snapshot();
-    if (!currentReady() || !running || !boot || running->address!=boot->address ||
-        !maintenanceGrant.start(expectedSha,ttlSeconds,esp_timer_get_time(),running->address,boot->address,usbState.unmounts)) return maintenanceDenied("maintenance_grant_invalid");
-    refreshRequestUiBinding(expectedSha);
+    if (!running || !boot || running->address!=boot->address || !MosaicoOtaMaintenance::shaValid(expectedSha) ||
+        !maintenanceGrant.start(expectedSha,esp_timer_get_time(),running->address,boot->address,usbState.unmounts)) return maintenanceDenied("maintenance_grant_invalid");
     maintenanceMode=true;
     automaticMode=usbBypass=false; approvedHash[0]=0;
-    if (!maintenancePowerSafe(true)) return reject("maintenance_admission_power");
     // Grant exists before requestLocked wakes/queues any owner work.
     if (requestLocked(false,false,true)) return true;
     maintenanceGrant.clear(); maintenanceMode=false; return false;
 }
-bool requestMaintenanceReboot(const char* expectedSha, uint32_t ttlSeconds)
+bool requestMaintenanceReboot(const char* expectedSha)
 {
     StorageAdmission storageAdmission; if(!storageAdmission)return false;
     TouchSleep::OtaAdmission touchGuard; if(!touchGuard)return false;
@@ -645,10 +645,10 @@ bool requestMaintenanceReboot(const char* expectedSha, uint32_t ttlSeconds)
     const auto* boot=esp_ota_get_boot_partition();
     const auto usbState=mosaico_console_usb_snapshot();
     if (!maintenanceMode || !selected.load() || !imageReady || !verified.load() || busy() ||
-        !target || !running || !boot || running->address!=maintenanceGrant.runningAddress || boot->address!=target->address || !currentReady() ||
-        !MosaicoOtaMaintenance::shaValid(expectedSha) || std::strcmp(expectedSha,sha)) return maintenanceDenied("maintenance_reboot_not_same_candidate");
-    if (!maintenanceGrant.start(expectedSha,ttlSeconds,esp_timer_get_time(),running->address,boot->address,usbState.unmounts)) return maintenanceDenied("maintenance_grant_invalid");
-    if (!maintenancePowerSafe(true)) return reject("maintenance_reboot_power");
+        !target || !running || !boot || running->address!=maintenanceGrant.runningAddress || boot->address!=target->address ||
+        !expectedSha || std::strcmp(expectedSha,sha)) return maintenanceDenied("maintenance_reboot_not_same_candidate");
+    if (!maintenanceGrant.start(sha,esp_timer_get_time(),running->address,boot->address,usbState.unmounts)) return maintenanceDenied("maintenance_grant_invalid");
+    if (!maintenancePowerSafe()) return reject("maintenance_reboot_power");
     rebootQueued=true; mosaico_rx_ingress::request(false); StandbySleep::otaActivity(); return true;
 }
 // Lease excludes OTA/NAND transitions; never hold the OTA mutex over HAL I2C.
@@ -706,16 +706,10 @@ bool maintenanceStatus(char* out,size_t length)
         running->address==maintenanceGrant.runningAddress && boot->address==expectedBoot && now>=maintenanceGrant.lastUs &&
         tud_mounted() && usbState.mounted && usbState.connected && !usbState.suspended &&
         usbState.unmounts==maintenanceGrant.unmountEpoch;
-    std::snprintf(out,length,"maintenance=%d grant=%d selected=%d ttl_ms=%lu sha=%s usb_connection_only=1 usb_power_maintenance_no_gauge=1 grant_lifetime=usb_transaction reason=%s",
-        maintenanceMode.load(),live,selected.load(),static_cast<unsigned long>(live ? UINT32_MAX : 0),
+    std::snprintf(out,length,"maintenance=%d grant=%d selected=%d sha=%s usb_connection_only=1 usb_power_maintenance_no_gauge=1 grant_lifetime=usb_transaction reason=%s",
+        maintenanceMode.load(),live,selected.load(),
         maintenanceMode ? maintenanceGrant.sha : "-",reason);
     return true;
-}
-bool automaticCheckDue()
-{
-    // Permanent user opt-out: discovery is manual-only, not a timed trial pause.
-    // Do not touch clocks, sleep admission, UI, or OTA state in the idle path.
-    return false;
 }
 bool discoverManifest(const char* json)
 {
@@ -744,7 +738,6 @@ bool discoverManifest(const char* json)
     if (autoInstall.load()) approveUpdate(d.sha);
     return true;
 }
-bool requestAutomatic(const char* json) { return discoverManifest(json); }
 bool copyUiSnapshot(UiSnapshot& out)
 {
     std::unique_lock<std::mutex> guard(snapshotLock, std::try_to_lock);
@@ -783,20 +776,6 @@ void deferUpdate()
     if (!guard.owns_lock() || busy() || ui.imageVerified || selected.load()) return;
     approvedRequest.store(false); statusStage.store(UiStage::Idle); ui.stage = UiStage::Idle; ui.workPhase=WorkPhase::None; ui.modeKnown=false; ++ui.revision;
 }
-bool automaticInstall() { return autoInstall.load(); }
-bool setAutomaticInstall(bool enabled)
-{
-    StorageAdmission storageAdmission; if(!storageAdmission)return false;
-    std::lock_guard<std::mutex> guard(lock);
-    revokeForNormalRequest();
-    nvs_handle_t h;
-    if (nvs_open("mosaico_ota", NVS_READWRITE, &h) != ESP_OK) return false;
-    bool ok = nvs_set_u8(h, "autoinstall", enabled ? 1 : 0) == ESP_OK && nvs_commit(h) == ESP_OK;
-    nvs_close(h);
-    if (ok) { autoInstall.store(enabled); preferenceLoaded = true;
-        std::lock_guard<std::mutex> uiGuard(snapshotLock); ui.automaticInstall = enabled; ++ui.revision; }
-    return ok;
-}
 bool takeRequest()
 {
     StorageAdmission storageAdmission; if(!storageAdmission)return false;
@@ -812,7 +791,7 @@ bool takeRequest()
         if (!downloadPowerSafe()) { publish(UiStage::WaitingPower, "download_voltage_or_gauge"); return false; }
         if (!requestLocked(autoInstall.load(), true)) return false;
     }
-    if (maintenanceMode && pending && !maintenancePowerSafe(true)) return reject("maintenance_request_expired");
+    if (maintenanceMode && pending && !maintenancePowerSafe()) return reject("maintenance_request_power");
     const bool result = pending && active.load();
     pending = false;
     return result;
@@ -842,7 +821,7 @@ bool beginManifest(const char* json)
       std::snprintf(ui.targetVersion, sizeof(ui.targetVersion), "%s", d.version);
       std::memcpy(ui.sha256, d.sha, 65); std::memcpy(ui.signatureShort, d.fingerprint, 17);
       ui.signatureVerified = true; ui.imageVerified = false; verified.store(false); }
-    if (!currentReady() || !(maintenanceMode ? maintenancePowerSafe(true) : downloadPowerSafe())) return reject("prewrite_safety");
+    if (maintenanceMode ? !maintenancePowerSafe() : (!currentReady() || !downloadPowerSafe())) return reject("prewrite_safety");
     const auto* running = esp_ota_get_running_partition();
     target = esp_ota_get_next_update_partition(nullptr);
     if (!target || !MosaicoOtaLayout::imageFits(currentLayout(), partitionGeometry(target), expectedSize.load()) ||
@@ -867,7 +846,7 @@ bool writeChunk(uint32_t offset, const uint8_t* data, size_t length)
         length > expectedSize - received) return reject("chunk_offset_or_length");
     if (length > 4096 || !esp_ptr_in_dram(data) || !esp_ptr_in_dram(data + length - 1))
         return reject("chunk_not_internal");
-    if (maintenanceMode && !maintenancePowerSafe(false, offset + static_cast<uint32_t>(length))) return reject("maintenance_chunk_power");
+    if (maintenanceMode && !maintenancePowerSafe()) return reject("maintenance_chunk_power");
     if (!maintenanceMode && offset % 65536U == 0 && !downloadPowerSafe()) return reject("download_power_lost");
     if (esp_ota_write(handle, data, length) != ESP_OK) return reject("ota_write");
     if (psa_hash_update(&hash, data, length)) return reject("hash_update");
@@ -880,7 +859,7 @@ bool finishDownload()
     StorageAdmission storageAdmission; if(!storageAdmission)return false;
     std::lock_guard<std::mutex> guard(lock);
     if (!active.load() || !writing || received != expectedSize) return reject("incomplete_image");
-    if (maintenanceMode && !maintenancePowerSafe(true,received.load())) return reject("maintenance_final_power");
+    if (maintenanceMode && !maintenancePowerSafe()) return reject("maintenance_final_power");
     recordWorkPhase(WorkPhase::Verifying);
     publish(UiStage::Verifying);
     uint8_t digest[32];
@@ -892,7 +871,7 @@ bool finishDownload()
     writing = false;
     handle = 0;
     if (endResult != ESP_OK) return reject("image_validation");
-    if (maintenanceMode && !maintenancePowerSafe(true,received.load())) return reject("maintenance_end_power");
+    if (maintenanceMode && !maintenancePowerSafe()) return reject("maintenance_end_power");
     esp_app_desc_t downloaded{};
     char verifiedVersion[32];
     { std::lock_guard<std::mutex> uiGuard(snapshotLock); std::memcpy(verifiedVersion, ui.targetVersion, 32); }
@@ -915,8 +894,8 @@ bool installVerified()
     // Connected USB never samples the gauge; battery-only keeps the existing
     // real voltage/sealed conditions without capacity/profile eligibility.
     const bool manual = useManualInstallPolicy(usbBypass, automaticMode);
-    if (maintenanceMode && !maintenancePowerSafe(true,received.load())) return reject("maintenance_install_power");
-    if (!currentReady() || (!maintenanceMode && !installPowerSafe(manual))) {
+    if (maintenanceMode && !maintenancePowerSafe()) return reject("maintenance_install_power");
+    if (!maintenanceMode && (!currentReady() || !installPowerSafe(manual))) {
         active.store(false); installSince = 0;
         publish(UiStage::WaitingPower, manual ? "install_power_required" : "install_external_power_required"); return false;
     }
@@ -927,15 +906,14 @@ bool installVerified()
     // Fresh power evidence immediately before persistent journal/selector writes.
     InstallPowerEvidence power;
     if (maintenanceMode) {
-        if (!maintenancePowerSafe(true,received.load())) return reject("maintenance_preselector_power");
+        if (!maintenancePowerSafe()) return reject("maintenance_preselector_power");
         std::snprintf(power.text,sizeof(power.text),"maintenance_usb_attested,no_gauge_read:1");
-    }
-    if (!currentReady() || (!maintenanceMode && !installPowerSafe(manual, &power))) {
+    } else if (!currentReady() || !installPowerSafe(manual, &power)) {
         active.store(false); installSince = 0;
         publish(UiStage::WaitingPower, manual ? "install_power_required" : "install_power_lost"); return false;
     }
     if (!recordAttempt(power)) return reject("attempt_commit_failed");
-    if (maintenanceMode && !maintenancePowerSafe(true,received.load())) return reject("maintenance_selector_power");
+    if (maintenanceMode && !maintenancePowerSafe()) return reject("maintenance_selector_power");
     if (esp_ota_set_boot_partition(target) != ESP_OK) return reject("set_boot_partition");
     selected.store(true); publish(UiStage::ReadyReboot);
     std::snprintf(reason, sizeof(reason), "verified_selected");
@@ -1017,7 +995,7 @@ bool rebootWithFreshPower()
     StorageAdmission storageAdmission; if(!storageAdmission)return false;
     TouchSleep::OtaAdmission touchGuard; if(!touchGuard)return false;
     std::lock_guard<std::mutex> guard(lock);
-    if (maintenanceMode ? !maintenancePowerSafe(true,received.load()) : !installPowerSafe(useManualInstallPolicy(usbBypass, automaticMode))) {
+    if (maintenanceMode ? !maintenancePowerSafe() : !installPowerSafe(useManualInstallPolicy(usbBypass, automaticMode))) {
         active.store(false);
         // Boot selection is already committed; never erase the retained image
         // or selector just because power changed while waiting for reboot.

@@ -2,10 +2,10 @@
 No firmware build, device, cryptography correctness or real scheduler/I2C claim.
 """
 from pathlib import Path
-import os,sys,struct,subprocess,tempfile,unittest,hashlib
+import os,sys,struct,shutil,subprocess,tempfile,unittest,hashlib
 import test_mosaico_gauge_scale_backend as base
 ROOT=base.ROOT
-RUN=ROOT/'artifacts/ota-maintenance-tests'
+RUN=ROOT/'.artifacts/mosaico/ota-maintenance-tests'
 CPP=(ROOT/'main/ota/mosaico_ota.cpp').read_text()
 def function(signature):
  start=CPP.index(signature);brace=CPP.index('{',start);depth=1;i=brace+1
@@ -102,7 +102,7 @@ static void reset(){storageBusy=targetSame=hashFault=false;storageLeaseDepth=0;u
  erases=writes=aborts=ends=selectors=restarts=rawReads=journals=telemetryReads=historyReads=scaleReads=0,policyReads=0;active=pending=approvedRequest=imageReady=selected=verified=checkQueued=checking=installQueued=rebootQueued=false;
  fullFallbackUsed=deltaTransfer=false;transferReceived=transferSize=0;
  maintenanceMode=writing=hashLive=automaticMode=usbBypass=false;maintenanceGrant={};maintenancePower={};maintenanceRawUs=readySince=installSince=0;maintenanceRawBytes=0;expectedSize=received=requestedAtMs=0;handle=0;target=nullptr;approvedHash[0]=0;statusStage=UiStage::Idle;ui={};}
-static int stageImage(){if(!requestMaintenanceUpdate(A,600)||!takeRequest()||!beginManifest("a"))return 1;uint8_t data[4096]{};
+static int stageImage(){if(!requestMaintenanceUpdate(A)||!takeRequest()||!beginManifest("a"))return 1;uint8_t data[4096]{};
  for(uint32_t off=0;off<70000;){uint32_t n=70000-off;if(n>3001)n=3001;if(!writeChunk(off,data,n))return 2;off+=n;}
  if(detachBeforeFinish)usb=false;
  if(!finishDownload())return 3;return 0;}
@@ -110,28 +110,28 @@ static int selectImage(){int r=stageImage();if(r)return r;clockUs+=1600000;if(in
 static int run_case(int c){reset();
  if(c==0){if(maintenanceMode||maintenanceGrant.enabled||!downloadPowerSafe()||!automaticPowerSafe()||!installPowerSafe(true)||telemetryReads||historyReads||scaleReads||policyReads)return 1;return 0;}
  if(c==1){if(stageImage()||erases!=1||!verified||!imageReady||rawReads||telemetryReads||historyReads||scaleReads||policyReads||!active)return 1;return 0;}
- if(c==2){if(!requestMaintenanceUpdate(A,600)||!takeRequest()||beginManifest("b")||erases||maintenanceGrant.enabled)return 1;return 0;}
- if(c==3){signatureOk=false;if(!requestMaintenanceUpdate(A,600)||!takeRequest()||beginManifest("a")||erases)return 1;return 0;}
- if(c>=4&&c<=14){rawFault=c-3;if(!requestMaintenanceUpdate(A,600)||erases||!maintenanceGrant.enabled||rawReads)return 1;return 0;}
- if(c==15){rawOk=false;if(!requestMaintenanceUpdate(A,600)||!maintenanceGrant.enabled||rawReads)return 1;return 0;}
- if(c==16){validSdk=false;if(requestMaintenanceUpdate(A,600)||erases)return 1;return 0;}
- if(c==17){usb=false;if(requestMaintenanceUpdate(A,600))return 1;return 0;}
- if(c==18){if(requestMaintenanceUpdate(A,29)||requestMaintenanceUpdate(A,601)||requestMaintenanceUpdate(B,0)||requestMaintenanceUpdate("a",600))return 1;return 0;}
- if(c==19){if(!requestMaintenanceUpdate(A,30)||!takeRequest()||!beginManifest("a"))return 1;clockUs+=7200000000LL;uint8_t d=0;if(!writeChunk(0,&d,1)||writes!=1||!maintenanceGrant.enabled||imageReady)return 2;return 0;}
- if(c==20){if(!requestMaintenanceUpdate(A,30)||!takeRequest()||!beginManifest("a"))return 1;--clockUs;uint8_t d=0;if(writeChunk(0,&d,1)||writes)return 2;return 0;}
- if(c==21){if(!requestMaintenanceUpdate(A,30)||!takeRequest()||!beginManifest("a"))return 1;usb=false;uint8_t d=0;if(writeChunk(0,&d,1)||writes||maintenanceGrant.enabled)return 2;return 0;}
+ if(c==2){if(!requestMaintenanceUpdate(A)||!takeRequest()||beginManifest("b")||erases||maintenanceGrant.enabled)return 1;return 0;}
+ if(c==3){signatureOk=false;if(!requestMaintenanceUpdate(A)||!takeRequest()||beginManifest("a")||erases)return 1;return 0;}
+ if(c>=4&&c<=14){rawFault=c-3;if(!requestMaintenanceUpdate(A)||erases||!maintenanceGrant.enabled||rawReads)return 1;return 0;}
+ if(c==15){rawOk=false;if(!requestMaintenanceUpdate(A)||!maintenanceGrant.enabled||rawReads)return 1;return 0;}
+ if(c==16){validSdk=false;if(requestMaintenanceUpdate(A)||erases)return 1;return 0;}
+ if(c==17){usb=false;if(requestMaintenanceUpdate(A))return 1;return 0;}
+ if(c==18){if(requestMaintenanceUpdate(nullptr)||requestMaintenanceUpdate("a"))return 1;return 0;}
+ if(c==19){if(!requestMaintenanceUpdate(A)||!takeRequest()||!beginManifest("a"))return 1;clockUs+=7200000000LL;uint8_t d=0;if(!writeChunk(0,&d,1)||writes!=1||!maintenanceGrant.enabled||imageReady)return 2;return 0;}
+ if(c==20){if(!requestMaintenanceUpdate(A)||!takeRequest()||!beginManifest("a"))return 1;--clockUs;uint8_t d=0;if(writeChunk(0,&d,1)||writes)return 2;return 0;}
+ if(c==21){if(!requestMaintenanceUpdate(A)||!takeRequest()||!beginManifest("a"))return 1;usb=false;uint8_t d=0;if(writeChunk(0,&d,1)||writes||maintenanceGrant.enabled)return 2;return 0;}
  if(c==22){if(stageImage())return 1;usb=false;clockUs+=2000000;if(installVerified()||selectors||maintenanceGrant.enabled)return 2;return 0;}
  if(c==23){if(selectImage()||!selected||boot!=&parts[1])return 1;usb=false;if(rebootWithFreshPower()||restarts||!selected||!imageReady||!verified||statusStage.load()!=UiStage::ReadyReboot)return 2;return 0;}
  if(c==24){if(selectImage()||!selected||boot!=&parts[1])return 1;clockUs+=7200000000LL;if(!rebootWithFreshPower()||restarts!=1||selectors!=1||erases!=1)return 2;return 0;}
- if(c==25){if(!requestMaintenanceUpdate(A,30))return 1;failLocked("network_ready_timeout");if(maintenanceGrant.enabled||maintenanceMode||active||pending)return 2;if(!request()||erases||rawReads||telemetryReads)return 3;return 0;}
- if(c==26){if(!requestMaintenanceUpdate(A,30))return 1;revokeForNormalRequest();if(maintenanceGrant.enabled||maintenanceMode||active||pending)return 2;return 0;}
+ if(c==25){if(!requestMaintenanceUpdate(A))return 1;failLocked("network_ready_timeout");if(maintenanceGrant.enabled||maintenanceMode||active||pending)return 2;if(!request()||erases||rawReads||telemetryReads)return 3;return 0;}
+ if(c==26){if(!requestMaintenanceUpdate(A))return 1;revokeForNormalRequest();if(maintenanceGrant.enabled||maintenanceMode||active||pending)return 2;return 0;}
  if(c==27){detachAtSelector=true;if(selectImage())return 1;if(rebootWithFreshPower()||!selected||!imageReady||restarts)return 2;failLocked("later_failure");if(!selected||!imageReady||statusStage.load()!=UiStage::ReadyReboot)return 3;return 0;}
- if(c==28){if(!requestMaintenanceUpdate(A,30)||!takeRequest()||!beginManifest("a"))return 1;uint8_t d[3001]{};for(unsigned off=0;off<63021;off+=3001)if(!writeChunk(off,d,3001))return 2;rawOk=false;if(!writeChunk(63021,d,3001)||rawReads||writes!=22)return 3;return 0;}
+ if(c==28){if(!requestMaintenanceUpdate(A)||!takeRequest()||!beginManifest("a"))return 1;uint8_t d[3001]{};for(unsigned off=0;off<63021;off+=3001)if(!writeChunk(off,d,3001))return 2;rawOk=false;if(!writeChunk(63021,d,3001)||rawReads||writes!=22)return 3;return 0;}
  if(c==29){if(stageImage())return 1;clockUs+=1600000;installVerified();clockUs+=600000;rawOk=false;if(!installVerified()||selectors!=1||journals!=1||rawReads)return 2;return 0;}
- if(c==30){if(!requestMaintenanceUpdate(A,30))return 1;clockUs+=7200000000LL;if(!takeRequest()||erases||!maintenanceGrant.enabled)return 2;return 0;}
+ if(c==30){if(!requestMaintenanceUpdate(A))return 1;clockUs+=7200000000LL;if(!takeRequest()||erases||!maintenanceGrant.enabled)return 2;return 0;}
  if(c==31){if(stageImage())return 1;clockUs+=7200000000LL;if(installVerified()||selectors)return 2;clockUs+=600000;if(!installVerified()||selectors!=1)return 3;return 0;}
- if(c==32){if(!requestMaintenanceUpdate(A,30)||!takeRequest()||!beginManifest("a"))return 1;uint8_t d=0;clockUs+=1000000;rawOk=false;if(!writeChunk(0,&d,1)||writes!=1||rawReads)return 2;return 0;}
- if(c==33){scale=true;if(!requestMaintenanceUpdate(A,30)||erases||rawReads||telemetryReads||scaleReads)return 1;return 0;}
+ if(c==32){if(!requestMaintenanceUpdate(A)||!takeRequest()||!beginManifest("a"))return 1;uint8_t d=0;clockUs+=1000000;rawOk=false;if(!writeChunk(0,&d,1)||writes!=1||rawReads)return 2;return 0;}
+ if(c==33){scale=true;if(!requestMaintenanceUpdate(A)||erases||rawReads||telemetryReads||scaleReads)return 1;return 0;}
  if(c==34){if(selectImage())return 1;revokeForNormalRequest();if(rebootWithFreshPower()||restarts||!selected||!imageReady)return 2;return 0;}
  if(c==35){failRawAtEnd=true;if(stageImage()||!imageReady||rawReads||selectors)return 1;return 0;}
  if(c==36){expireAtEnd=true;if(stageImage()||!imageReady||selectors)return 1;return 0;}
@@ -139,53 +139,53 @@ static int run_case(int c){reset();
  if(c==38){detachBeforeFinish=true;if(stageImage()!=3||ends||imageReady)return 1;return 0;}
  if(c==39){if(stageImage())return 1;processLocalRequests();if(selectors!=1||restarts!=1||!selected||!imageReady)return 2;return 0;}
  if(c==40){if(stageImage())return 1;detachAtSelector=true;processLocalRequests();if(selectors!=1||restarts||!selected||!imageReady||maintenanceGrant.enabled)return 2;return 0;}
- if(c==41){if(!requestMaintenanceUpdate(A,30))return 1;deferUpdate();if(maintenanceMode||maintenanceGrant.enabled||active)return 2;return 0;}
- if(c==42){if(!requestMaintenanceUpdate(A,30))return 1;approveUpdate(A);if(maintenanceMode||maintenanceGrant.enabled||active)return 2;return 0;}
- if(c==43){if(!requestMaintenanceUpdate(A,30))return 1;approveInstall(A);if(maintenanceMode||maintenanceGrant.enabled||active)return 2;return 0;}
+ if(c==41){if(!requestMaintenanceUpdate(A))return 1;deferUpdate();if(maintenanceMode||maintenanceGrant.enabled||active)return 2;return 0;}
+ if(c==42){if(!requestMaintenanceUpdate(A))return 1;approveUpdate(A);if(maintenanceMode||maintenanceGrant.enabled||active)return 2;return 0;}
+ if(c==43){if(!requestMaintenanceUpdate(A))return 1;approveInstall(A);if(maintenanceMode||maintenanceGrant.enabled||active)return 2;return 0;}
  if(c==44){if(selectImage())return 1;requestReboot();rebootQueued=false;if(rebootWithFreshPower()||maintenanceGrant.enabled||restarts)return 2;return 0;}
- if(c==45){if(!requestMaintenanceUpdate(A,30)||!takeRequest()||!beginManifest("a"))return 1;++usbUnmounts;uint8_t d=0;if(writeChunk(0,&d,1)||writes||maintenanceGrant.enabled)return 2;return 0;}
+ if(c==45){if(!requestMaintenanceUpdate(A)||!takeRequest()||!beginManifest("a"))return 1;++usbUnmounts;uint8_t d=0;if(writeChunk(0,&d,1)||writes||maintenanceGrant.enabled)return 2;return 0;}
  if(c==46){if(stageImage())return 1;++usbUnmounts;clockUs+=2000000;if(installVerified()||selectors||maintenanceGrant.enabled)return 2;return 0;}
  if(c==47){if(selectImage())return 1;++usbUnmounts;if(rebootWithFreshPower()||restarts||!selected||!imageReady)return 2;
-  if(!requestMaintenanceReboot(A,30))return 3;rebootQueued=false;if(!rebootWithFreshPower()||restarts!=1||selectors!=1)return 4;return 0;}
- if(c==48){reconnectInRaw=true;if(!requestMaintenanceUpdate(A,30)||!maintenanceGrant.enabled||erases||rawReads||usbUnmounts)return 1;return 0;}
- if(c==49){usbSuspended=true;if(requestMaintenanceUpdate(A,30)||maintenanceGrant.enabled)return 1;return 0;}
- if(c==50){usbConnected=false;if(requestMaintenanceUpdate(A,30)||maintenanceGrant.enabled)return 1;return 0;}
- if(c==51){if(!requestMaintenanceUpdate(A,30))return 1;storageBusy=true;deferUpdate();if(!maintenanceMode||!maintenanceGrant.enabled||!active||aborts)return 2;storageBusy=false;deferUpdate();if(maintenanceMode||maintenanceGrant.enabled||active)return 3;return 0;}
- if(c==52){if(!requestMaintenanceUpdate(A,30))return 1;char status[256];if(!maintenanceStatus(status,sizeof(status))||!std::strstr(status,"grant=1"))return 2;
+  if(!requestMaintenanceReboot(A))return 3;rebootQueued=false;if(!rebootWithFreshPower()||restarts!=1||selectors!=1)return 4;return 0;}
+ if(c==48){reconnectInRaw=true;if(!requestMaintenanceUpdate(A)||!maintenanceGrant.enabled||erases||rawReads||usbUnmounts)return 1;return 0;}
+ if(c==49){usbSuspended=true;if(requestMaintenanceUpdate(A)||maintenanceGrant.enabled)return 1;return 0;}
+ if(c==50){usbConnected=false;if(requestMaintenanceUpdate(A)||maintenanceGrant.enabled)return 1;return 0;}
+ if(c==51){if(!requestMaintenanceUpdate(A))return 1;storageBusy=true;deferUpdate();if(!maintenanceMode||!maintenanceGrant.enabled||!active||aborts)return 2;storageBusy=false;deferUpdate();if(maintenanceMode||maintenanceGrant.enabled||active)return 3;return 0;}
+ if(c==52){if(!requestMaintenanceUpdate(A))return 1;char status[256];if(!maintenanceStatus(status,sizeof(status))||!std::strstr(status,"grant=1"))return 2;
   usb=false;if(!maintenanceStatus(status,sizeof(status))||!std::strstr(status,"grant=0")||!maintenanceGrant.enabled)return 3;
   usb=true;++usbUnmounts;if(!maintenanceStatus(status,sizeof(status))||!std::strstr(status,"grant=0")||!maintenanceGrant.enabled)return 4;return 0;}
- if(c==53){if(!requestMaintenanceUpdate(A,30))return 1;char status[256];usbSuspended=true;if(!maintenanceStatus(status,sizeof(status))||!std::strstr(status,"grant=0"))return 2;
+ if(c==53){if(!requestMaintenanceUpdate(A))return 1;char status[256];usbSuspended=true;if(!maintenanceStatus(status,sizeof(status))||!std::strstr(status,"grant=0"))return 2;
   usbSuspended=false;usbConnected=false;if(!maintenanceStatus(status,sizeof(status))||!std::strstr(status,"grant=0")||!maintenanceGrant.enabled)return 3;return 0;}
- if(c==54){busyReads=2;if(!requestMaintenanceUpdate(A,30)||rawReads||delays||maintenanceGrant.lastUs!=1000000)return 1;return 0;}
- if(c==55){for(int f=1;f<=11;++f){reset();busyReads=2;rawFault=f;if(!requestMaintenanceUpdate(A,30)||rawReads||delays||!maintenanceGrant.enabled||erases)return f;}return 0;}
- if(c==56){busyReads=1000;if(!requestMaintenanceUpdate(A,30)||rawReads||delays||clockUs!=1000000||!maintenanceGrant.enabled)return 1;return 0;}
- if(c>=57&&c<=63){busyReads=2;waitFault=c-56;if(!requestMaintenanceUpdate(A,30)||rawReads||delays||!maintenanceGrant.enabled||erases)return 1;return 0;}
- if(c==64){if(!requestMaintenanceUpdate(A,30))return 1;busyReads=1000;if(!maintenancePowerSafe(true)||rawReads||!maintenanceGrant.enabled)return 2;return 0;}
- if(c==65){busyReads=2;rawOk=false;if(!requestMaintenanceUpdate(A,30)||rawReads||delays)return 1;return 0;}
- if(c==66){if(!requestMaintenanceUpdate(A,30))return 1;clockUs+=86400000000LL;busyReads=2;if(!maintenancePowerSafe(true)||rawReads||!maintenanceGrant.enabled)return 2;return 0;}
- if(c>=67&&c<=70){busyReads=2;rawHook=c-66;if(!requestMaintenanceUpdate(A,30)||rawReads||delays||!maintenanceGrant.enabled||erases)return 1;return 0;}
+ if(c==54){busyReads=2;if(!requestMaintenanceUpdate(A)||rawReads||delays||maintenanceGrant.lastUs!=1000000)return 1;return 0;}
+ if(c==55){for(int f=1;f<=11;++f){reset();busyReads=2;rawFault=f;if(!requestMaintenanceUpdate(A)||rawReads||delays||!maintenanceGrant.enabled||erases)return f;}return 0;}
+ if(c==56){busyReads=1000;if(!requestMaintenanceUpdate(A)||rawReads||delays||clockUs!=1000000||!maintenanceGrant.enabled)return 1;return 0;}
+ if(c>=57&&c<=63){busyReads=2;waitFault=c-56;if(!requestMaintenanceUpdate(A)||rawReads||delays||!maintenanceGrant.enabled||erases)return 1;return 0;}
+ if(c==64){if(!requestMaintenanceUpdate(A))return 1;busyReads=1000;if(!maintenancePowerSafe()||rawReads||!maintenanceGrant.enabled)return 2;return 0;}
+ if(c==65){busyReads=2;rawOk=false;if(!requestMaintenanceUpdate(A)||rawReads||delays)return 1;return 0;}
+ if(c==66){if(!requestMaintenanceUpdate(A))return 1;clockUs+=86400000000LL;busyReads=2;if(!maintenancePowerSafe()||rawReads||!maintenanceGrant.enabled)return 2;return 0;}
+ if(c>=67&&c<=70){busyReads=2;rawHook=c-66;if(!requestMaintenanceUpdate(A)||rawReads||delays||!maintenanceGrant.enabled||erases)return 1;return 0;}
  if(c==71){scale=true;rawOk=false;busyReads=1000;rawFault=11;critical=true;
   if(!request()||!takeRequest()||!beginManifest("a"))return 1;uint8_t d[4096]{};
   for(uint32_t off=0;off<70000;){uint32_t n=70000-off;if(n>4096)n=4096;if(!writeChunk(off,d,n))return 2;off+=n;}
   if(!finishDownload())return 3;clockUs+=1600000;if(installVerified())return 4;clockUs+=600000;
   if(!installVerified()||selectors!=1||rawReads||telemetryReads||historyReads||scaleReads||policyReads)return 5;return 0;}
  if(c==72){usb=false;if(request()||rawReads||telemetryReads||erases)return 1;return 0;}
- if(c==73){storageBusy=true;if(requestMaintenanceUpdate(A,30)||request()||erases||rawReads||telemetryReads)return 1;return 0;}
- if(c==74){if(!requestMaintenanceUpdate(A,30))return 1;storageBusy=true;if(takeRequest()||erases)return 2;storageBusy=false;if(!takeRequest()||!beginManifest("a")||erases!=1)return 3;return 0;}
- if(c==75){storageLeaseDepth=1;if(requestMaintenanceUpdate(A,30)||request()||erases)return 1;storageLeaseDepth=0;if(!requestMaintenanceUpdate(A,30))return 2;return 0;}
+ if(c==73){storageBusy=true;if(requestMaintenanceUpdate(A)||request()||erases||rawReads||telemetryReads)return 1;return 0;}
+ if(c==74){if(!requestMaintenanceUpdate(A))return 1;storageBusy=true;if(takeRequest()||erases)return 2;storageBusy=false;if(!takeRequest()||!beginManifest("a")||erases!=1)return 3;return 0;}
+ if(c==75){storageLeaseDepth=1;if(requestMaintenanceUpdate(A)||request()||erases)return 1;storageLeaseDepth=0;if(!requestMaintenanceUpdate(A))return 2;return 0;}
  if(c==76){if(!request()||!takeRequest())return 1;usb=false;if(beginManifest("a")||erases||telemetryReads||rawReads)return 2;return 0;}
- if(c==77){targetSame=true;if(!requestMaintenanceUpdate(A,30)||!takeRequest()||beginManifest("a")||erases)return 1;return 0;}
+ if(c==77){targetSame=true;if(!requestMaintenanceUpdate(A)||!takeRequest()||beginManifest("a")||erases)return 1;return 0;}
  if(c==78){hashFault=true;if(stageImage()!=3||imageReady||selectors||rawReads)return 1;return 0;}
- if(c==79){if(!requestMaintenanceUpdate(A,30)||!takeRequest())return 1;validSdk=false;if(beginManifest("a")||erases)return 2;return 0;}
+ if(c==79){if(!requestMaintenanceUpdate(A)||!takeRequest())return 1;validSdk=false;if(beginManifest("a")||erases)return 2;return 0;}
  if(c==80){usb=false;critical=true;scale=true;if(!downloadPowerSafe()||!installPowerSafe(true)||telemetryReads!=2||policyReads||historyReads||scaleReads)return 1;return 0;}
  if(c==81){usb=false;usbBypass=true;if(downloadPowerSafe()||installPowerSafe(true)||telemetryReads||policyReads)return 1;return 0;}
- if(c==82){if(!requestMaintenanceUpdate(A,30))return 1;clockUs+=7200000000LL;char text[384];if(!maintenanceStatus(text,sizeof(text))||!std::strstr(text,"grant=1")||!std::strstr(text,"ttl_ms=4294967295")||!std::strstr(text,"grant_lifetime=usb_transaction"))return 2;usb=false;if(!maintenanceStatus(text,sizeof(text))||!std::strstr(text,"grant=0")||!std::strstr(text,"ttl_ms=0"))return 3;return 0;}
- if(c==83){if(!requestMaintenanceUpdate(A,30))return 1;clockUs+=7200000000LL;boot=&parts[1];if(maintenancePowerSafe()||maintenanceGrant.enabled||telemetryReads)return 2;return 0;}
+ if(c==82){if(!requestMaintenanceUpdate(A))return 1;clockUs+=7200000000LL;char text[384];if(!maintenanceStatus(text,sizeof(text))||!std::strstr(text,"grant=1")||!std::strstr(text,"grant_lifetime=usb_transaction"))return 2;usb=false;if(!maintenanceStatus(text,sizeof(text))||!std::strstr(text,"grant=0"))return 3;return 0;}
+ if(c==83){if(!requestMaintenanceUpdate(A))return 1;clockUs+=7200000000LL;boot=&parts[1];if(maintenancePowerSafe()||maintenanceGrant.enabled||telemetryReads)return 2;return 0;}
  if(c==84){if(!request()||!takeRequest())return 1;usb=false;if(beginManifest("a")||!usbBypass||active||telemetryReads)return 2;
   ui.stage=UiStage::Available;statusStage=UiStage::Available;std::memcpy(ui.sha256,A,65);ui.signatureVerified=true;
   if(!approveUpdate(A)||!takeRequest()||usbBypass||!active||telemetryReads!=2||policyReads||historyReads)return 3;return 0;}
  if(c==85){ui.modeKnown=true;ui.workPhase=WorkPhase::Merging;ui.deltaTransfer=true;
-  if(!requestMaintenanceUpdate(A,30)||ui.modeKnown||ui.workPhase!=WorkPhase::Preparing||ui.stage!=UiStage::Downloading||ui.deltaTransfer)return 1;
+  if(!requestMaintenanceUpdate(A)||ui.modeKnown||ui.workPhase!=WorkPhase::Preparing||ui.stage!=UiStage::Downloading||ui.deltaTransfer)return 1;
   if(!takeRequest()||!beginManifest("a")||ui.modeKnown||ui.workPhase!=WorkPhase::Preparing)return 2;
   recordWorkPhase(WorkPhase::Negotiating);if(ui.modeKnown||ui.workPhase!=WorkPhase::Negotiating)return 3;
   recordTransferProgress(true,0,1234);if(!ui.modeKnown||!ui.deltaTransfer||ui.workPhase!=WorkPhase::Downloading||ui.transferReceived)return 4;
@@ -194,7 +194,7 @@ static int run_case(int c){reset();
   recordWorkPhase(WorkPhase::Verifying);if(ui.workPhase!=WorkPhase::Verifying||!ui.modeKnown)return 7;
   fail("test");if(ui.workPhase!=WorkPhase::None||active)return 8;
   recordTransferProgress(true,1,1,true);recordWorkPhase(WorkPhase::Preparing);if(ui.workPhase!=WorkPhase::None||active)return 9;return 0;}
- if(c==86){if(!requestMaintenanceUpdate(A,30)||!takeRequest()||!beginManifest("a"))return 1;
+ if(c==86){if(!requestMaintenanceUpdate(A)||!takeRequest()||!beginManifest("a"))return 1;
   recordTransferProgress(true,100,200);if(!resetDownloadForFullFallback()||ui.modeKnown||ui.workPhase!=WorkPhase::Preparing||ui.received)return 2;
   if(!beginManifest("a")||ui.modeKnown)return 3;recordTransferProgress(false,0,70000);
   if(!ui.modeKnown||ui.deltaTransfer||ui.workPhase!=WorkPhase::Downloading||!active)return 4;
@@ -207,33 +207,32 @@ static int run_case(int c){reset();
   if(!takeCheckRequest())return 2;finishCheck(false);
   if(ui.stage!=UiStage::Failed||ui.signatureVerified||ui.sha256[0]||std::strcmp(ui.targetVersion,"-"))return 3;return 0;}
  if(c==89){std::memcpy(ui.targetVersion,"old-A",6);std::memcpy(ui.sha256,A,65);ui.signatureVerified=true;ui.targetSlot=1;
-  if(!requestMaintenanceUpdate(B,30)||ui.signatureVerified||ui.sha256[0]||std::strcmp(ui.targetVersion,"-")||ui.targetSlot!=-1||ui.workPhase!=WorkPhase::Preparing||!maintenanceGrant.matches(B))return 1;
+  if(!requestMaintenanceUpdate(B)||ui.signatureVerified||ui.sha256[0]||std::strcmp(ui.targetVersion,"-")||ui.targetSlot!=-1||ui.workPhase!=WorkPhase::Preparing||!maintenanceGrant.matches(B))return 1;
   if(!takeRequest()||!beginManifest("b")||!ui.signatureVerified||std::strcmp(ui.sha256,B))return 2;return 0;}
  if(c==90){std::memcpy(ui.targetVersion,"bound-A",8);std::memcpy(ui.sha256,A,65);ui.signatureVerified=true;ui.targetSlot=1;ui.stage=UiStage::Available;statusStage=UiStage::Available;
   if(!approveUpdate(A)||!takeRequest()||!ui.signatureVerified||std::strcmp(ui.sha256,A)||std::strcmp(ui.targetVersion,"bound-A")||ui.targetSlot!=1||ui.workPhase!=WorkPhase::Preparing)return 1;return 0;}
- if(c==91){if(!requestMaintenanceUpdate(A,30)||!takeRequest()||!beginManifest("a"))return 1;
+ if(c==91){if(!requestMaintenanceUpdate(A)||!takeRequest()||!beginManifest("a"))return 1;
   recordTransferProgress(true,100,200);if(!resetDownloadForFullFallback()||!ui.signatureVerified||std::strcmp(ui.sha256,A)||std::strcmp(ui.targetVersion,"new")||ui.targetSlot!=1||ui.workPhase!=WorkPhase::Preparing||ui.modeKnown)return 2;return 0;}
  if(c==92){for(unsigned path=0;path<2;++path){reset();std::memcpy(ui.targetVersion,"old-A",6);std::memcpy(ui.sha256,A,65);ui.signatureVerified=true;ui.targetSlot=1;ui.modeKnown=true;ui.deltaTransfer=true;usb=false;
-   if(path==0){if(requestMaintenanceUpdate(B,30))return 1;}
+   if(path==0){if(requestMaintenanceUpdate(B))return 1;}
    else {std::memcpy(approvedHash,B,65);usbBypass=true;if(requestLocked(false))return 2;}
    if(ui.signatureVerified||ui.sha256[0]||std::strcmp(ui.targetVersion,"-")||ui.targetSlot!=-1||ui.modeKnown||ui.workPhase!=WorkPhase::None||active||ui.stage!=UiStage::Failed||erases)return 3;}
   return 0;}
  if(c==93){std::memcpy(ui.targetVersion,"live-A",7);std::memcpy(ui.sha256,A,65);ui.signatureVerified=true;ui.targetSlot=1;ui.modeKnown=true;ui.deltaTransfer=true;ui.workPhase=WorkPhase::Merging;active=true;
-  if(requestMaintenanceUpdate(B,30)||requestLocked(false))return 1;
+  if(requestMaintenanceUpdate(B)||requestLocked(false))return 1;
   if(!ui.signatureVerified||std::strcmp(ui.sha256,A)||std::strcmp(ui.targetVersion,"live-A")||ui.targetSlot!=1||!ui.modeKnown||!ui.deltaTransfer||ui.workPhase!=WorkPhase::Merging||!active)return 2;return 0;}
  return 999;
 }
 static int model(){using namespace MosaicoOtaMaintenance;Grant g;if(g.enabled||g.check(0,true,1,1,1))return 1;
- if(!g.start(A,30,0,1,1)||!g.check(29999999,true,1,1,1)||!g.check(7200000000LL,true,1,1,1)||!g.enabled)return 2;
- if(!g.start(A,600,100,1,1)||g.check(99,true,1,1,1))return 3;
- if(!g.start(A,600,INT64_MAX-1,1,1)||g.start(A,30,-1,1,1))return 4;
- if(!g.start(A,30,0,1,1)||g.check(1,true,2,1,1))return 5;
- if(!g.start(A,30,0,1,1)||g.check(1,true,1,2,1))return 6;
+ if(!g.start(A,0,1,1)||!g.check(29999999,true,1,1,1)||!g.check(7200000000LL,true,1,1,1)||!g.enabled)return 2;
+ if(!g.start(A,100,1,1)||g.check(99,true,1,1,1))return 3;
+ if(!g.start(A,INT64_MAX-1,1,1)||g.start(A,-1,1,1))return 4;
+ if(!g.start(A,0,1,1)||g.check(1,true,2,1,1))return 5;
+ if(!g.start(A,0,1,1)||g.check(1,true,1,2,1))return 6;
  Hal::MaintenancePowerSnapshot s{true,3900,2832,0x26,65,65,-130,130,1};if(!powerSafe(s,2000001)||powerSafe(s,2000002))return 7;
  s.voltageMv=4350;s.temperatureDeciK=3131;s.operationStatus=0xa6;if(!powerSafe(s,1))return 8;s.operationStatus=0x86;if(powerSafe(s,1))return 9;
  s.operationStatus=0x26;s.voltageMv=4351;if(powerSafe(s,1))return 10;s.voltageMv=3900;s.temperatureDeciK=2831;if(powerSafe(s,1))return 11;
  s.temperatureDeciK=3000;s.sampledUs=0;if(powerSafe(s,1))return 13;
- if(!refreshDue(false,0,0,66022,0)||refreshDue(false,0,0,63021,0)||!refreshDue(false,1000000,0,1,0))return 12;
  return 0;}
 extern "C" volatile int test_results[95];volatile int test_results[95];
 extern "C" __attribute__((noinline,used)) void test_done(){for(;;){asm volatile("");}}
@@ -252,7 +251,9 @@ class MaintenanceTests(unittest.TestCase):
    headers['cstring']+='\nnamespace std { inline const char* strstr(const char* s,const char* p){for(;*s;++s){const char*a=s;const char*b=p;while(*a&&*b&&*a==*b){++a;++b;}if(!*b)return s;}return nullptr;} }\n'
    for n,s in headers.items():p=td/n;p.parent.mkdir(parents=True,exist_ok=True);p.write_text(s)
    src=td/'chain.cpp';src.write_text(code);elf=RUN/'chain.elf'
-   args=[str(base.CLANG),'--target=riscv32-unknown-elf','-march=rv32im','-mabi=ilp32','-std=c++20','-O1','-Wno-missing-multilib','-ffunction-sections','-fdata-sections','-fno-builtin','-fno-exceptions','-fno-rtti','-nostdinc++','-nostdlib','-I'+str(td),'-I'+str(ROOT/'main/ota'),str(src),'--ld-path='+str(base.CLANG.parent/'ld.lld.exe'),'-Wl,--gc-sections','-Wl,-e,_start','-Wl,-Ttext=0x10000','-o',str(elf)]
+   clang=base.CLANG if base.CLANG.is_file() else Path(shutil.which('clang++') or base.CLANG)
+   linker=clang.with_name('ld.lld.exe' if os.name=='nt' else 'ld.lld')
+   args=[str(clang),'--target=riscv32-unknown-elf','-march=rv32im','-mabi=ilp32','-std=c++20','-O1','-Wno-missing-multilib','-ffunction-sections','-fdata-sections','-fno-builtin','-fno-exceptions','-fno-rtti','-nostdinc++','-nostdlib','-I'+str(td),'-I'+str(ROOT/'main/ota'),str(src),'--ld-path='+str(linker),'-Wl,--gc-sections','-Wl,-e,_start','-Wl,-Ttext=0x10000','-o',str(elf)]
    result=subprocess.run(args,capture_output=True,text=True,env=dict(os.environ,TEMP=str(RUN),TMP=str(RUN)));(RUN/'compile.log').write_text(result.stdout+result.stderr);self.assertEqual(result.returncode,0,str(RUN/'compile.log'))
   sys.path.insert(0,str(ROOT/'.artifacts/tools/unicorn-2.1.4-private-001/package'))
   from unicorn import Uc,UC_ARCH_RISCV,UC_MODE_RISCV32
