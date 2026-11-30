@@ -74,8 +74,8 @@ class Client:
 
 class MaintenanceTests(unittest.TestCase):
  def argv(self,log):
-  return ['mosaico_ota_update.py','--port','COM8','--uart','--confirm-external-power',
-          '--confirm-usb-power','--maintenance-sha',SHA.upper(),'--expected-version',VERSION,
+  return ['mosaico_ota_update.py','--port','COM8','--uart',
+          '--maintenance-sha',SHA.upper(),'--expected-version',VERSION,
           '--timeout','60','--log',str(log)]
  def run_case(self,mode='success',uart=True):
   c=Client(mode);clock=Clock()
@@ -114,7 +114,11 @@ class MaintenanceTests(unittest.TestCase):
   self.assertEqual(commands,['debug ota-status','debug display-wake',REQUEST,
                              'debug ota-status','debug ota-status','debug ota-status',
                              'debug status','debug ota-maintenance status'])
- def test_cdc_identity_and_mode(self):self.run_case(uart=False)
+ def test_cdc_identity_and_mode(self):
+  _,events,_=self.run_case(uart=False)
+  preflight=next(e for e in events if e['event']=='maintenance_preflight')
+  self.assertFalse(preflight['uart'])
+  self.assertNotIn('usb_sole_5v_human_attestation',preflight)
  def test_lost_ack_barrier_readonly_eventual_valid(self):
   commands,events,_=self.run_case('lost_ack')
   i=commands.index(REQUEST)
@@ -170,14 +174,14 @@ class MaintenanceTests(unittest.TestCase):
          contextlib.redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):
      m.main()
     opener.assert_not_called();inventory.assert_not_called()
-   for missing in ('--confirm-external-power','--confirm-usb-power','--expected-version','--log'):
-    args=self.argv(log);i=args.index(missing);del args[i:i+(2 if missing in ('--expected-version','--log') else 1)]
+   for missing in ('--expected-version','--log'):
+    args=self.argv(log);i=args.index(missing);del args[i:i+2]
     with self.subTest(missing=missing),patch.object(sys,'argv',args),patch.object(m,'open_client') as opener, \
          contextlib.redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):m.main()
     opener.assert_not_called()
  def test_maintenance_only_options_rejected_in_ordinary_mode_before_open(self):
-  for extra in (['--prepare-link'],['--prepare-link','--bypass'],['--confirm-usb-power'],['--expected-version',VERSION],['--maintenance-ttl','600'],['--maintenance-ttl','30']):
-   args=['mosaico_ota_update.py','--port','COM8','--uart','--confirm-external-power']+extra
+  for extra in (['--prepare-link'],['--prepare-link','--bypass'],['--expected-version',VERSION],['--maintenance-ttl','600'],['--maintenance-ttl','30']):
+   args=['mosaico_ota_update.py','--port','COM8','--uart']+extra
    with self.subTest(extra=extra),patch.object(sys,'argv',args),patch.object(m,'open_client') as opener, \
         patch.object(m.list_ports,'comports') as inventory,contextlib.redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):
     m.main()

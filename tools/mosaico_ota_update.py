@@ -119,9 +119,7 @@ def maintenance_update(args, serial_number):
   for evidence in getattr(args,'_prepare_link_events',[]):
    evidence=dict(evidence);event=evidence.pop('event');record(event,**evidence)
   record('maintenance_preflight',port=args.port,uart=args.uart,serial_number=serial_number,
-         sha=args.maintenance_sha,ttl_s=args.maintenance_ttl,expected_version=args.expected_version,
-         external_power_human_attestation=True,usb_sole_5v_human_attestation=True,
-         not_a_usb_flag_or_current_measurement=True)
+         sha=args.maintenance_sha,ttl_s=args.maintenance_ttl,expected_version=args.expected_version)
   client=open_client(args.port,args.uart)
   handshake(30)
   stat,_=call('debug ota-status','ota-status')
@@ -247,17 +245,17 @@ def maintenance_update(args, serial_number):
 
 
 def main():
- p=argparse.ArgumentParser(description=__doc__);p.add_argument('--port',required=True);p.add_argument('--confirm-external-power',action='store_true');p.add_argument('--timeout',type=int,default=900);p.add_argument('--initial-observation-delay',type=int,default=0);mode=p.add_mutually_exclusive_group();mode.add_argument('--bypass',action='store_true',help='Use the 0.7+ USB screen-confirmation bypass; safety checks remain enforced');mode.add_argument('--maintenance-sha',help='Explicit maintenance OTA immutable image SHA256; requires stable sole-USB power attestation')
+ p=argparse.ArgumentParser(description=__doc__);p.add_argument('--port',required=True);p.add_argument('--timeout',type=int,default=900);p.add_argument('--initial-observation-delay',type=int,default=0);mode=p.add_mutually_exclusive_group();mode.add_argument('--bypass',action='store_true',help='Use the 0.7+ USB screen-confirmation bypass; safety checks remain enforced');mode.add_argument('--maintenance-sha',help='Explicit maintenance OTA immutable image SHA256; board USB power required')
  p.add_argument('--log',type=Path,help='Optional local serial evidence file; keep private because runtime logs may contain sensitive data')
  p.add_argument('--keep-locked',action='store_true',help='Require an already locked display; do not wake it before requesting OTA')
  p.add_argument('--prepare-link',action='store_true',help='Maintenance only: temporarily wake and observe fresh HTTP for at most 120s; missing evidence does not block the authorized request')
- p.add_argument('--uart',action='store_true',help='Use CRC-framed JLink/FT4232 UART instead of board CDC; requires explicit --port')
+ p.add_argument('--uart',action='store_true',help='Use CRC-framed JLink/FT4232 UART instead of board CDC; UART does not supply board power')
  p.add_argument('--boot-status-probe',action='store_true',help='One read-only status snapshot during boot health verification; never changes health gates')
  p.add_argument('--maintenance-ttl',type=int,default=None,help='Legacy maintenance argument (30..600); firmware keeps the confirmed USB transaction live until disconnect/completion')
- p.add_argument('--confirm-usb-power',action='store_true',help='Human attestation: stable USB is sole 5V supply, not inferred from telemetry')
+ for legacy_option in ('--confirm-external-power','--confirm-usb-power'):
+  p.add_argument(legacy_option,action='store_true',help='Legacy compatibility option; ignored')
  p.add_argument('--expected-version',help='Exact target firmware version; mandatory for maintenance acceptance')
  args=p.parse_args()
- if not args.confirm_external_power:raise SystemExit('Confirm USB/external power with --confirm-external-power; not inferred from SOC')
  if not 60<=args.timeout<=1800:raise SystemExit('timeout must be60..1800 seconds')
  if not 0<=args.initial_observation_delay<=600 or args.initial_observation_delay>=args.timeout:raise SystemExit('Invalid initial observation delay')
  if args.maintenance_sha is not None:
@@ -267,12 +265,11 @@ def main():
   if not 30<=args.maintenance_ttl<=600:p.error('maintenance TTL must be30..600 seconds')
   if args.boot_status_probe or args.initial_observation_delay!=0:p.error('maintenance does not support --boot-status-probe or nonzero --initial-observation-delay')
   if args.prepare_link and args.keep_locked:p.error('--prepare-link cannot be combined with --keep-locked')
-  if not args.confirm_usb_power:p.error('maintenance requires --confirm-usb-power human attestation')
   if not args.expected_version or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+-]{0,30}',args.expected_version):p.error('maintenance requires an exact --expected-version')
   if args.log is None:p.error('maintenance requires a new --log evidence file')
   if args.log.exists():p.error('maintenance log already exists; evidence must not be overwritten')
- elif args.prepare_link or args.confirm_usb_power or args.expected_version is not None or args.maintenance_ttl is not None:
-  p.error('maintenance power/version/TTL options require --maintenance-sha')
+ elif args.prepare_link or args.expected_version is not None or args.maintenance_ttl is not None:
+  p.error('--prepare-link, --expected-version and --maintenance-ttl require --maintenance-sha')
  entries=[x for x in list_ports.comports() if x.device.upper()==args.port.upper() and transport_matches(x,args.uart)]
  if len(entries)!=1:raise SystemExit('Explicit port does not match the selected CDC/UART transport')
  serial_number=entries[0].serial_number
