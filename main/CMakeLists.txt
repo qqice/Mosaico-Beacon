@@ -1,6 +1,6 @@
+# Shared source list included by the ESP-Mosaico board component.
 set(APP_SRCS
     "apps/app_codex_micro/app_codex_micro.cpp"
-    "apps/app_codex_micro/view/view.cpp"
     "apps/common/audio/audio.cpp"
     "apps/common/key_manager/key_manager.cpp"
     "debug/serial_debug.cpp"
@@ -11,37 +11,19 @@ set(APP_SRCS
     "host/token_history.cpp"
 )
 
-if(MOSAICO_BOARD)
-    list(REMOVE_ITEM APP_SRCS "apps/app_codex_micro/view/view.cpp")
-    if(CONFIG_IDF_TARGET_ESP32S31 AND CONFIG_IDF_TARGET_ARCH_RISCV)
-        list(APPEND APP_SRCS "host/mosaico_lan_tcp_probe.cpp" "ota/panic_capture.cpp" "hal/mosaico/vfs_internal_ops.c" "hal/mosaico/mosaico_psram_heap_policy.cpp")
-    endif()
-    list(APPEND APP_SRCS "apps/app_codex_micro/view/view_mosaico.cpp"
-        "apps/app_codex_micro/view/view_transition_snapshot.cpp"
-        "apps/app_codex_micro/view/dot_widgets.cpp" "host/quota_monitor.cpp" "ota/mosaico_ota.cpp" "ota/mosaico_delta.cpp"
-        "debug/mosaico_rx_observer.cpp" "debug/mosaico_wifi_rx_observer.cpp" "debug/mosaico_rx_ingress.cpp" "main_idle_wait.cpp" "host/touch_sleep.cpp" "host/mosaico_display_settings.cpp" "host/mosaico_session_monitor.cpp" "host/standby_sleep.cpp" "host/powerbank_keepalive.cpp" "host/gauge_discharge_trace.cpp" "hal/mosaico/mosaico_nand_probe.cpp" "hal/mosaico/mosaico_nand_store.cpp" "hal/mosaico/mosaico_gauge_scale_journal.cpp" "host/gauge_trace_nand_backend.cpp" "host/mosaico_system_log.cpp")
-    set(PLATFORM_SRCS "hal/hal.cpp" "hal/mosaico/hal_mosaico.cpp" "hal/mosaico/bt_config.c" "hal/mosaico/usb_console.c"
-        "hal/ble/codex_micro_ble.cpp" "hal/ble/hid_gatt_compat.cpp"
-        "hal/utils/button/Button_Class.cpp" "hal/utils/settings/settings.cc")
-    list(APPEND APP_SRCS "hal/mosaico/mosaico_factory_scale_journal.cpp" "hal/mosaico/mosaico_gauge_contrast_journal.cpp"
-        "hal/mosaico/mosaico_official_gauge.cpp" "hal/mosaico/mosaico_official_gauge_driver.c"
-        "hal/mosaico/vendor/bq27220/bq27220_data_memory.c")
-else()
-set(PLATFORM_SRCS
-    "hal/hal.cpp"
-    "hal/hal_audio.cpp"
-    "hal/hal_button.cpp"
-    "hal/hal_display.cpp"
-    "hal/hal_ioe.cpp"
-    "hal/hal_pmic.cpp"
-    "hal/ble/codex_micro_ble.cpp"
-    "hal/ble/hid_gatt_compat.cpp"
-    "hal/drivers/cst820/cst820.cpp"
-    "hal/utils/button/Button_Class.cpp"
-    "hal/utils/settings/settings.cc"
-)
-
+if(CONFIG_IDF_TARGET_ESP32S31 AND CONFIG_IDF_TARGET_ARCH_RISCV)
+    list(APPEND APP_SRCS "host/mosaico_lan_tcp_probe.cpp" "ota/panic_capture.cpp" "hal/mosaico/vfs_internal_ops.c" "hal/mosaico/mosaico_psram_heap_policy.cpp")
 endif()
+list(APPEND APP_SRCS "apps/app_codex_micro/view/view_mosaico.cpp"
+    "apps/app_codex_micro/view/view_transition_snapshot.cpp"
+    "apps/app_codex_micro/view/dot_widgets.cpp" "host/quota_monitor.cpp" "ota/mosaico_ota.cpp" "ota/mosaico_delta.cpp"
+    "debug/mosaico_rx_observer.cpp" "debug/mosaico_wifi_rx_observer.cpp" "debug/mosaico_rx_ingress.cpp" "main_idle_wait.cpp" "host/touch_sleep.cpp" "host/mosaico_display_settings.cpp" "host/mosaico_session_monitor.cpp" "host/standby_sleep.cpp" "host/powerbank_keepalive.cpp" "host/gauge_discharge_trace.cpp" "hal/mosaico/mosaico_nand_probe.cpp" "hal/mosaico/mosaico_nand_store.cpp" "hal/mosaico/mosaico_gauge_scale_journal.cpp" "host/gauge_trace_nand_backend.cpp" "host/mosaico_system_log.cpp")
+set(PLATFORM_SRCS "hal/hal.cpp" "hal/mosaico/hal_mosaico.cpp" "hal/mosaico/bt_config.c" "hal/mosaico/usb_console.c"
+    "hal/ble/codex_micro_ble.cpp" "hal/ble/hid_gatt_compat.cpp"
+    "hal/utils/button/Button_Class.cpp" "hal/utils/settings/settings.cc")
+list(APPEND APP_SRCS "hal/mosaico/mosaico_factory_scale_journal.cpp" "hal/mosaico/mosaico_gauge_contrast_journal.cpp"
+    "hal/mosaico/mosaico_official_gauge.cpp" "hal/mosaico/mosaico_official_gauge_driver.c"
+    "hal/mosaico/vendor/bq27220/bq27220_data_memory.c")
 
 set(MY_INCS
     "${CMAKE_CURRENT_LIST_DIR}"

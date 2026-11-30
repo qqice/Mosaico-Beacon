@@ -1,4 +1,4 @@
-"""Offline geometry checks only: never program or select the proposal."""
+"""Offline checks for the current dual-v2 geometry; no device operations."""
 import csv
 import pathlib
 import unittest

@@ -1,11 +1,11 @@
 # Third-Party Notices
 
 This file records the third-party software and font material used to build the
-Stopwatch Micro firmware and release bundle. Dependency revisions are pinned by
-`repos.json`, `dependencies.lock`, and the ESP-IDF version constraint in
-`main/idf_component.yml`.
+Mosaico Beacon firmware. Dependencies are pinned by `repos.json` and
+`boards/mosaico/dependencies.lock`; the ESP-IDF version constraint is in
+`boards/mosaico/main/idf_component.yml`.
 
-The project-level license in `LICENSE` applies to Stopwatch Micro itself. The
+The project-level license in `LICENSE` applies to Mosaico Beacon itself. The
 notices and license texts below apply to their respective third-party works.
 
 ## Codex Micro compatibility implementation
@@ -54,14 +54,11 @@ with those terms.
 | mooncake_log | `554d55cd8c6e551b911b99cad274a46929f05bae` | Copyright (c) 2024 海底撩 | [source](https://github.com/Forairaaaaa/mooncake_log/tree/554d55cd8c6e551b911b99cad274a46929f05bae) |
 | fmt | 11.0.2, vendored by mooncake_log | Copyright (c) 2012-present Victor Zverovich | [source](https://github.com/fmtlib/fmt/tree/11.0.2) |
 | smooth_ui_toolkit | `2c8b6c572192047636c78ea3ae95dc5be4955fce` | Copyright (c) 2023 Forairaaaaa | [source](https://github.com/Forairaaaaa/smooth_ui_toolkit/tree/2c8b6c572192047636c78ea3ae95dc5be4955fce) |
-| M5GFX | `d91077b9a607b59404e4e4a49f775c792bfae382` | Copyright (c) 2021 M5Stack | [source](https://github.com/m5stack/M5GFX/tree/d91077b9a607b59404e4e4a49f775c792bfae382) |
 | LVGL | `85aa60d18b3d5e5588d7b247abf90198f07c8a63` | Copyright (c) 2025 LVGL Kft | [source](https://github.com/lvgl/lvgl/tree/85aa60d18b3d5e5588d7b247abf90198f07c8a63) |
-| M5IOE1 | `37db04861687858b6748f5dbd1a84439a6635c46` plus the project patch in `patches/M5IOE1.patch` | Copyright (c) 2026 M5Stack Technology CO LTD | [source](https://github.com/m5stack/M5IOE1/tree/37db04861687858b6748f5dbd1a84439a6635c46) |
-| M5PM1 | `8f1f1a60b3040088cd0ca2b9eb9d024ccc4d907f` plus the project patch in `patches/M5PM1.patch` | Copyright (c) 2025 M5Stack Technology CO LTD | [source](https://github.com/m5stack/M5PM1/tree/8f1f1a60b3040088cd0ca2b9eb9d024ccc4d907f) |
 | MicroLink | `216da3300f0493b0860247d43f7af5ce29df63a5` plus the project patch in `patches/microlink-idf61.patch` | Copyright (c) 2025-2026 Cameron Malone | [source](https://github.com/CamM2325/microlink/tree/216da3300f0493b0860247d43f7af5ce29df63a5) |
 | ThorVG | 0.15.3, bundled with the pinned LVGL revision above | Copyright (c) 2020-2025 notice for the ThorVG Project (see CONTRIBUTORS) | [bundled source](https://github.com/lvgl/lvgl/tree/85aa60d18b3d5e5588d7b247abf90198f07c8a63/src/libs/thorvg) |
 
-LVGL contains optional third-party modules. Stopwatch Micro uses the LVGL core
+LVGL contains optional third-party modules. Mosaico Beacon uses the LVGL core
 with its bundled ThorVG vector engine and built-in Montserrat fonts; the font's
 separate SIL Open Font License is reproduced below.
 
@@ -72,10 +69,9 @@ Version 2.0. The complete license text follows this inventory.
 
 | Dependency | Pinned version and revision | Project |
 | --- | --- | --- |
-| ESP-IDF | v5.5.4, `735507283d5b2f9fb363a1901172dbd9e847945d` | [source](https://github.com/espressif/esp-idf/tree/735507283d5b2f9fb363a1901172dbd9e847945d) |
-| espressif/cmake_utilities | 1.1.1, `05f51bd7044e9f95bc978093fc78656e4d81cd37` | [source](https://github.com/espressif/esp-iot-solution/tree/05f51bd7044e9f95bc978093fc78656e4d81cd37/tools/cmake_utilities) |
-| espressif/esp_codec_dev | 1.5.4, `fcce23e3d5ecf7ba75ce9f4e3761489dc9e0299e` | [source](https://github.com/espressif/esp-adf/tree/fcce23e3d5ecf7ba75ce9f4e3761489dc9e0299e/components/esp_codec_dev) |
-| espressif/i2c_bus | 1.5.0, `4cc44ab939895610ef678649f8c0f68a225899e0` | [source](https://github.com/espressif/esp-iot-solution/tree/4cc44ab939895610ef678649f8c0f68a225899e0/components/i2c_bus) |
+| ESP-IDF | v6.1.1 (verified build SDK), `051e4c4eb20346e043cdd47bc388fde75ff8af63` | [source](https://github.com/espressif/esp-idf/tree/051e4c4eb20346e043cdd47bc388fde75ff8af63) |
+| espressif/cmake_utilities | 0.5.3 | [component registry](https://components.espressif.com/components/espressif/cmake_utilities/versions/0.5.3) |
+| espressif/i2c_bus | 1.5.2 | [component registry](https://components.espressif.com/components/espressif/i2c_bus/versions/1.5.2) |
 
 Copyright (c) Espressif Systems (Shanghai) CO LTD and the respective
 contributors.
@@ -286,7 +282,7 @@ contributors.
 
 ## Montserrat font
 
-Stopwatch Micro uses the Montserrat font data bundled with LVGL at revision
+Mosaico Beacon uses the Montserrat font data bundled with LVGL at revision
 [`85aa60d18b3d5e5588d7b247abf90198f07c8a63`](https://github.com/lvgl/lvgl/tree/85aa60d18b3d5e5588d7b247abf90198f07c8a63/scripts/built_in_font).
 The upstream font project is [Montserrat](https://github.com/JulietaUla/Montserrat).
 

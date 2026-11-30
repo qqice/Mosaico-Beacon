@@ -16,27 +16,10 @@
         "commit": "2c8b6c572192047636c78ea3ae95dc5be4955fce"
     },
     {
-        "url": "https://github.com/m5stack/M5GFX.git",
-        "path": "components/M5GFX",
-        "commit": "d91077b9a607b59404e4e4a49f775c792bfae382"
-    },
-    {
         "url": "https://github.com/lvgl/lvgl.git",
         "path": "components/lvgl",
         "commit": "85aa60d18b3d5e5588d7b247abf90198f07c8a63",
         "patch": "patches/lvgl-idf61.patch"
-    },
-    {
-        "url": "https://github.com/m5stack/M5IOE1",
-        "path": "components/M5IOE1",
-        "commit": "37db04861687858b6748f5dbd1a84439a6635c46",
-        "patch": "patches/M5IOE1.patch"
-    },
-    {
-        "url": "https://github.com/m5stack/M5PM1",
-        "path": "components/M5PM1",
-        "commit": "8f1f1a60b3040088cd0ca2b9eb9d024ccc4d907f",
-        "patch": "patches/M5PM1.patch"
     },
     {
         "url": "https://github.com/CamM2325/microlink.git",

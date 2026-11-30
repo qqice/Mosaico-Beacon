@@ -150,10 +150,12 @@ healthy internal/PSRAM heaps. A20sec continuous healthy window marks VALID; a
 Server availability, Wi-Fi connectivity and battery percentage are not required
 for startup acceptance. Pending health suppresses idle downclock/radio pause.
 
-## Bounded initial migration and recovery
+## Historical initial migration and recovery
 
-`tools/mosaico_ota_migrate.py` freezes images and an exact plan into a restricted
-private bundle. It checks chip/project/checksum/digest/PSRAM-XIP, rollback loader
+The one-time ROM migration tools were retired. Historical source is available
+in commit `e0cbf4b`, not in the current OTA workflow. The initial migration froze
+images and an exact plan into a restricted private bundle and checked
+chip/project/checksum/digest/PSRAM-XIP, rollback loader
 config, preserved partition locations and a known-running baseline. Candidate is
 staged at0x400000; the existing0x20000 app is left untouched. Loader/table/selection
 follow only after the candidate verifies. Initial selection is ota0 seq1 VALID

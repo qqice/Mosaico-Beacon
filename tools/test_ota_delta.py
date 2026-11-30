@@ -20,6 +20,20 @@ from ota_release import ImmutableReleaseStore, METADATA
 import quota_service
 
 
+class DeltaVendorTests(unittest.TestCase):
+    def test_retained_upstream_inventory(self):
+        vendor = Path(__file__).resolve().parents[1] / "components" / "esp_delta_ota"
+        inventory = dict(reversed(line.split("  ", 1))
+                         for line in (vendor / "UPSTREAM-SHA256SUMS").read_text().splitlines())
+        retained = {path.relative_to(vendor).as_posix() for path in vendor.rglob("*") if path.is_file()}
+        self.assertEqual(set(inventory), retained - {"UPSTREAM.md", "UPSTREAM-SHA256SUMS"})
+        for name, sha in inventory.items():
+            with self.subTest(name=name):
+                # The inventory records the original digest of the one local patch.
+                if name != "src/esp_delta_ota.c":
+                    self.assertEqual(hashlib.sha256((vendor / name).read_bytes()).hexdigest(), sha)
+
+
 class DeltaTests(unittest.TestCase):
     def setUp(self):
         root = Path(__file__).resolve().parents[1] / ".artifacts"

@@ -1,10 +1,8 @@
-# DESIGN ONLY: not selected by sdkconfig, not safe to flash as an ordinary OTA.
-# Requires a separately approved, backed-up migration plus layout-aware firmware.
-# Keep credentials, OTA selectors and PHY locations unchanged. NOR is 16 MiB.
-# Reclaims the factory ui_apps/system partitions; their contents are NOT migrated.
-# NAND remains a separate device and is not described in this NOR table.
-# Place the new second slot beyond both old apps so staging it need not overwrite
-# either old healthy image. The table conversion still requires stable power.
+# Current signed-OTA layout mosaico-dual-v2 (16 MiB NOR; two 6 MiB app slots).
+# Select explicitly for a rollback-enabled dual-v2 build; the factory profile
+# remains the sdkconfig default. Ordinary OTA writes the inactive app only.
+# NVS, otadata and PHY offsets remain fixed; NAND is separate.
+# Do not flash this partition table or otadata as part of an app update.
 nvs,data,nvs,0xa000,0x6000,
 otadata,data,ota,0x10000,0x2000,
 phy_init,data,phy,0x12000,0x1000,

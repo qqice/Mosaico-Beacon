@@ -1,9 +1,8 @@
 # Mosaico Beacon: ESP-Mosaico board profile
 
 Mosaico Beacon is an independent **ESP-Mosaico V1.0 / ESP32-S31** quota/history/session
-monitor. The root project remains the M5Stack StopWatch / ESP32-S3 build; its
-SDK config and dependency lock are not replaced. Both use the installed IDF6.1,
-with `--preview` for S31. Do not select ESP32-S3 as a substitute.
+monitor. Build the board project in `boards/mosaico/` with ESP-IDF 6.1.1 and
+`--preview`. The retired StopWatch ESP32-S3 firmware remains in Git history.
 
 ## Capabilities and hardware boundary
 
@@ -21,7 +20,7 @@ with `--preview` for S31. Do not select ESP32-S3 as a substitute.
  44100 for compatibility, but no PCM is sent to hardware.
 - This profile is a standalone **quota-only monitor**. BLE is not initialized,
   advertised or paired; there are no agent, approval, microphone, HID or encoder
-  controls. StopWatch retains its original BLE control UI and v1 status contract.
+  controls. The host service retains its original v1 status contract.
 - Wi-Fi monitoring, separate MicroLink node `mosaico-micro`, quota, 24h observed
   increments and30 API dates reuse the shared application/service. No OpenAI
   credentials enter firmware. See [history semantics](history.md).
