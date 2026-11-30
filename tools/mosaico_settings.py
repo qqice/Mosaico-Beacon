@@ -25,6 +25,7 @@ FIELDS = {
     "lock_brightness": range(101), "burn_in": {0, 1},
     "lock_wifi_minutes": {1, 2, 5, 10, 15, 30, 60},
     "lock_ble_minutes": {1, 2, 5, 10, 15, 30, 60},
+    "smart_keepalive": {0, 1}, "lock_view_follow": {0, 1},
 }
 SAFE_KEYS = set(FIELDS) | set("temporary lease_remaining_s runtime_revision revision saved_revision pending error ble_name_b64 ble_name_mutable wifi_available wifi_count wifi_current_index wifi_pending wifi_reboot_required reboot_required restart_pending restart_error scan_error wifi_scan_error credentials_redacted accepted_owner_pending verify_wifi_list accepted_persist_pending verify_saved_revision accepted_ram_only use_get_for_state no_changes".split())
 

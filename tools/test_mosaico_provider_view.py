@@ -1,14 +1,45 @@
 """Firmware-side provider presentation invariants (no live device/data)."""
+import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 VIEW = ROOT / 'main/apps/app_codex_micro/view'
-COMPILER = Path('C:/Espressif/tools/riscv32-esp-elf/esp-15.2.0_20251204/riscv32-esp-elf/bin/riscv32-esp-elf-g++.exe')
 SOURCE = (VIEW/'view_mosaico.cpp').read_text(encoding='utf8')
 DOT = (VIEW/'dot_widgets.cpp').read_text(encoding='utf8')
+
+
+def find_riscv_gxx():
+    override = os.environ.get('CXX')
+    if compiler := shutil.which(override or 'riscv32-esp-elf-g++'):
+        return compiler
+    if override:
+        raise FileNotFoundError(f'CXX executable not found: {override}')
+
+    roots = [Path.home() / '.espressif']
+    if tools_path := os.environ.get('IDF_TOOLS_PATH'):
+        roots.insert(0, Path(tools_path).expanduser())
+    executable = 'riscv32-esp-elf-g++'
+    if os.name == 'nt':
+        roots.append(Path('C:/Espressif'))
+        executable += '.exe'
+
+    def version_key(path):
+        name = path.parents[2].name
+        # Legacy esp-* names can start with a release year, not the GCC version.
+        version = re.search(r'\d+\.\d+\.\d+', name)
+        return (tuple(map(int, version[0].split('.'))) if version else (), name)
+
+    for root in roots:
+        candidates = (root / 'tools/riscv32-esp-elf').glob(f'*/riscv32-esp-elf/bin/{executable}')
+        for path in sorted(candidates, key=version_key, reverse=True):
+            if compiler := shutil.which(str(path)):
+                return compiler
+    raise FileNotFoundError('riscv32-esp-elf-g++ not found; activate ESP-IDF or set CXX')
 
 
 class ProviderViewChecks(unittest.TestCase):
@@ -46,7 +77,7 @@ static_assert(awakeCardY(0)+128<awakeCardY(1) && awakeCardY(1)+128<=360);
         with tempfile.TemporaryDirectory() as td:
             p = Path(td)/'provider.cpp'
             p.write_text(code, encoding='utf8')
-            r = subprocess.run([str(COMPILER),'-std=c++17','-Wall','-Wextra','-Werror',
+            r = subprocess.run([find_riscv_gxx(),'-std=c++17','-Wall','-Wextra','-Werror',
                                 '-fsyntax-only','-I'+str(ROOT/'main'),'-I'+str(VIEW),str(p)],
                                capture_output=True,text=True)
             self.assertEqual(r.returncode,0,r.stdout+r.stderr)

@@ -3,9 +3,9 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from test_mosaico_provider_view import find_riscv_gxx
 
 ROOT=Path(__file__).resolve().parents[1]
-COMPILER=Path('C:/Espressif/tools/riscv32-esp-elf/esp-15.2.0_20251204/riscv32-esp-elf/bin/riscv32-esp-elf-g++.exe')
 MODULE=(ROOT/'main/host/mosaico_session_monitor.cpp').read_text()
 BLE=(ROOT/'main/hal/ble/codex_micro_ble.cpp').read_text()
 
@@ -79,9 +79,8 @@ static_assert(test());
 '''
         with tempfile.TemporaryDirectory() as folder:
             source=Path(folder)/'locked.cpp'; source.write_text(code)
-            result=subprocess.run([str(COMPILER),'-std=c++17','-fsyntax-only','-I'+str(ROOT),str(source)],capture_output=True,text=True)
-            log=ROOT/'.artifacts/mosaico/locked-refresh-constexpr.log'; log.write_text(result.stdout+result.stderr)
-            self.assertEqual(result.returncode,0,str(log))
+            result=subprocess.run([find_riscv_gxx(),'-std=c++17','-fsyntax-only','-I'+str(ROOT),str(source)],capture_output=True,text=True)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
     def test_atomic_request_minute_window_and_cancellation_source(self):
         request=MODULE.split('void requestLockedRefresh()',1)[1].split('bool enabled()',1)[0]
@@ -111,11 +110,11 @@ static_assert(test());
         rpc=BLE.split('bool CodexMicroBle::markProtocolReady(',1)[1].split('void CodexMicroBle::recoverHalfOpenConnection(',1)[0]
         self.assertNotIn('markReceipt',rpc)
 
-    def test_network_may_close_but_not_cancel_valid_locked_window(self):
+    def test_network_can_idle_ble_for_gauge_hold_but_not_lock_alone(self):
         network=(ROOT/'main/host/network_quota.cpp').read_text()
-        self.assertIn('if (!MosaicoSessions::enabled() || MosaicoOta::busy() || MosaicoOta::healthPending())',network)
+        self.assertIn('if (!MosaicoSessions::enabled() || MosaicoOta::busy() || MosaicoOta::healthPending() || gaugeHold)\n'
+                      '            GetCodexMicroBle().requestRadioIdle(true);',network)
         self.assertNotIn('if (locked || !MosaicoSessions::enabled()',network)
-        self.assertIn('GetCodexMicroBle().requestRadioIdle(true);',network)
         header=(ROOT/'main/host/network_quota.h').read_text()
         getter=header.split('bool displayLocked()',1)[1].split('}',1)[0]
         self.assertIn('_locked.load()',getter)
@@ -162,9 +161,8 @@ static_assert(test());
 '''.replace('ADMISSION',admission)
         with tempfile.TemporaryDirectory() as folder:
             source=Path(folder)/'admission.cpp'; source.write_text(code)
-            result=subprocess.run([str(COMPILER),'-std=c++17','-fsyntax-only','-I'+str(ROOT),str(source)],capture_output=True,text=True)
-            log=ROOT/'.artifacts/mosaico/locked-refresh-admission.log'; log.write_text(result.stdout+result.stderr)
-            self.assertEqual(result.returncode,0,str(log))
+            result=subprocess.run([find_riscv_gxx(),'-std=c++17','-fsyntax-only','-I'+str(ROOT),str(source)],capture_output=True,text=True)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         cancel=MODULE.split('if (!locked || otaBusy || failed)',1)[1].split('if (locked && !wasLocked',1)[0]
         self.assertIn('lockedRefreshRequested.store(false);',cancel)
 

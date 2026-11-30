@@ -41,6 +41,20 @@ class SettingsConsoleTests(unittest.TestCase):
         args=settings.parser().parse_args(['--port','FAKE','wifi-restart','CONFIRM'])
         self.assertEqual(settings.build_command(args),'debug settings wifi restart CONFIRM')
 
+    def test_boolean_settings_command_and_readback(self):
+        parser = settings.parser()
+        for field in ('smart_keepalive', 'lock_view_follow'):
+            for value in (0, 1, -1, 2):
+                with self.subTest(field=field, value=value):
+                    args = parser.parse_args(['--port', 'FAKE', 'set', field, str(value)])
+                    if value in (0, 1):
+                        self.assertEqual(settings.build_command(args), f'debug settings set {field} {value} 180')
+                    else:
+                        with self.assertRaises(ValueError):
+                            settings.build_command(args)
+        self.assertEqual(settings.safe_details('smart_keepalive=0 lock_view_follow=1'),
+                         {'smart_keepalive': '0', 'lock_view_follow': '1'})
+
     def test_secret_redaction_and_no_retry(self):
         secret='BASE64SECRET'
         class Fake:

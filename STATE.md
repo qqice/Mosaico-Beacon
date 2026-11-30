@@ -1,0 +1,42 @@
+# Mosaico Beacon · Orca 交接状态卡
+
+## 1. 项目目标与技术栈
+ESP-Mosaico（ESP32-S31）硬件监看 Codex、Antigravity 额度、历史和会话；同时保留旧 StopWatch（ESP32-S3）兼容构建。
+固件使用 ESP-IDF 6.1、C/C++ 和 LVGL；主机额度与 OTA 服务使用 Python，设备经 LAN/Tailscale 读取。
+
+## 2. 核心模块地图
+- `boards/mosaico/`：S31 入口、分区布局、默认 Kconfig 与组件锁文件。
+- `main/apps/app_codex_micro/view/`：额度/历史/会话 UI、点阵渲染、锁屏及升级交互。
+- `main/host/`：Wi-Fi/Tailscale 请求、额度缓存、显示设置、会话与待机协调。
+- `main/hal/mosaico/`、`main/debug/`：板级驱动、电量计、USB CDC/UART 诊断。
+- `main/ota/`、`components/esp_delta_ota/`：双槽签名 OTA、差分合并与回滚。
+- `tools/quota_service.py`、`tools/agy_quota.py`、`tools/api_credit_poll.py`：额度读接口、AGY 被动采集与 API 赠金。
+- `tools/test_*.py`、`tools/preview_provider_quota.py`：离线验证与额度界面模拟器。
+- `fetch_repos.py`、`repos.json`、`patches/`：拉取固定版本的源码依赖并应用项目补丁。
+
+## 3. 当前已完成进度
+- Windows 迁移基线记录为 `b4f9fd9`，保留在 `backup/pre-orca-migration`；建立时无未提交代码。
+- `a0ad990`、`74c4f05`、`531cd40`：首份新额度唤醒转轮、引用文本边界和 OTA 数字进度。
+- `17eac3a`、`d8a5280`、`55735bf`：Mac 钥匙串赠金采集、Credits 旁余额显示、app-server 管道回收。
+- `28f7a17`、`aaba4e6`：兼容 v2 的 v3 多来源服务、Codex/AGY 额度页、DUAL/FOLLOW 可保存锁屏。
+- `aeffb76`、`b4f9fd9`：忽略私有与临时文件；不自动复制本地内容到其他 Worktree。
+- 最近部署记录：R89 在 ota_1 验收为 VALID、R88 留在 ota_0；Mac Orca CLI 双窗口供数已验证（本轮未重查设备或服务）。
+- 本轮清理：主机允许设置和读回 `lock_view_follow`、`smart_keepalive`；锁屏 BLE 断言对齐 `gaugeHold`；两套离线测试动态发现 GCC；M5GFX 公告 SHA 和链接与 `repos.json` 对齐。
+
+## 4. 最小验证命令
+在仓库根目录使用有 `pyserial` 的 Python（可用 ESP-IDF venv）；macOS 用 `python3`，Windows 在已激活的 venv 中用 `python` 替代：
+```sh
+python3 -m unittest discover -s tools -p test_mosaico_provider_view.py
+python3 -m unittest discover -s tools -p test_mosaico_locked_refresh.py
+python3 -m unittest discover -s tools -p test_mosaico_settings_console.py
+```
+编译器按 `CXX`（可执行文件名或路径）、`PATH` 中的 `riscv32-esp-elf-g++`、`IDF_TOOLS_PATH` 下的工具目录、`~/.espressif/tools`、Windows 的 `C:\Espressif\tools` 顺序查找。
+macmini：ESP-IDF Python 3.13.5、自动发现的 RISC-V GCC 15.2.0，三组 2/6/8 项全通过；Windows 历史记录为改动前额度界面 2 项通过，本轮未在 Windows 重跑。
+这些检查不等同于完整固件构建或上板验收。
+
+## 5. 已知坑点与当前阻塞项
+- `.worktreeinclude` 无复制条目；上述最小验证只需本机 Python/pyserial 和可发现的 C++17 工具链。
+- 完整构建还需 ESP-IDF 6.1（Windows 安装记录为 `C:\esp\v6.1\esp-idf`）；每个 Worktree 用 `fetch_repos.py` 按 `repos.json` 重建忽略的 `components/` 依赖，IDF 生成 `managed_components/`、`sdkconfig` 和构建输出。
+- Mac 生产配置、AGY 快照、钥匙串与 OTA 签名材料不复制；独立联调按 `docs/macos-service.md`、`docs/antigravity-quota.md` 另行配置。
+- AGY 现用 Mac Orca CLI 的状态栏；Chat/ACP 未验证可上报额度，无新快照时会老化，不能把它当主动轮询。
+- 其余 7 项侦察发现见 [SCOUT.md](SCOUT.md)；本轮未跑全套，无阻塞最小验证的问题。
