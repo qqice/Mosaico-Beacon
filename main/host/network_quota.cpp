@@ -9,11 +9,9 @@
 #include <debug/mosaico_rx_observer.h>
 #include <debug/mosaico_wifi_rx_observer.h>
 #include <debug/mosaico_rx_ingress.h>
-#include "mosaico_quota_request_policy.h"
 #include "mosaico_display_settings.h"
 #include "mosaico_session_monitor.h"
 #include "wifi_retry_model.h"
-#include "first_quota_refresh_policy.h"
 #include "system_clock.h"
 #include <ota/panic_capture.h>
 #include <ota/mosaico_delta.h>
@@ -1704,7 +1702,7 @@ void NetworkQuota::run()
     int64_t refreshBaseUs=0;
     int64_t nextGaugeCheckUs = 0;
     MosaicoWifiRetry::Policy wifiRetry;
-    MosaicoFirstQuotaRefresh::Policy firstQuotaRefresh;
+    bool firstQuotaConsumed = false;
     unsigned scanHeapBefore = 0, scanHeapAfter = 0, tailnetHeapBefore = 0, tailnetHeapAfter = 0;
 
 #endif
@@ -1792,7 +1790,8 @@ void NetworkQuota::run()
         if (locked && !wasLocked) {
 #ifdef MOSAICO_BOARD
             // Consume once per owner boot, including already accepted or live-TWT cases.
-            firstQuotaBootstrap = firstQuotaRefresh.takeOnLock(_receivedCodexQuota.load());
+            firstQuotaBootstrap = !firstQuotaConsumed && !_receivedCodexQuota.load();
+            firstQuotaConsumed = true;
 #if SOC_WIFI_HE_SUPPORT
             firstQuotaBootstrap = firstQuotaBootstrap && !_twt.live();
 #endif
@@ -2080,7 +2079,7 @@ void NetworkQuota::run()
         const uint16_t twtFetchId = _twt.state.id;
 #endif
 #ifdef MOSAICO_BOARD
-        const MosaicoQuota::RequestPolicy requestPolicy{displayLocked()};
+        const bool lockedAtRequestStart = displayLocked();
 #endif
 #ifdef MOSAICO_BOARD
         noteStartup(8);
@@ -2107,7 +2106,7 @@ void NetworkQuota::run()
         // Re-read the authoritative UI lock after quota and trial servicing:
         // a newly locked view must not start the larger history transfer.
 #ifdef MOSAICO_BOARD
-        const bool historyRequired = requestPolicy.historyRequired(displayLocked());
+        const bool historyRequired = !lockedAtRequestStart && !displayLocked();
 #else
         const bool historyRequired = true;
 #endif
@@ -2125,7 +2124,7 @@ void NetworkQuota::run()
                 ++_history_failures;
         }
 #ifdef MOSAICO_BOARD
-        const bool requestsOk = MosaicoQuota::requestsSucceeded(quotaOk, historyRequired, historyOk);
+        const bool requestsOk = quotaOk && (!historyRequired || historyOk);
 #else
         const bool requestsOk = quotaOk && historyOk;
 #endif

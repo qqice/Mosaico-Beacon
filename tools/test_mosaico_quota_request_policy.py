@@ -3,9 +3,9 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from test_mosaico_provider_view import find_riscv_gxx
 
 ROOT = Path(__file__).resolve().parents[1]
-COMPILER = Path('C:/Espressif/tools/riscv32-esp-elf/esp-15.2.0_20251204/riscv32-esp-elf/bin/riscv32-esp-elf-g++.exe')
 
 
 class QuotaRequestPolicyTests(unittest.TestCase):
@@ -15,7 +15,6 @@ class QuotaRequestPolicyTests(unittest.TestCase):
         end = source.index('        wait(locked ? 5000 : 60000);', start)
         block = source[start:end] + '        wait(locked ? 5000 : 60000);\n'
         code = r'''
-#include "main/host/mosaico_quota_request_policy.h"
 #include "main/host/mosaico_twt_model.h"
 #define ESP_LOGI(...) ((void)0) // Production logging has no request-policy side effects.
 struct Tailnet { constexpr bool enabled() const { return false; } constexpr bool ready() const { return true; } };
@@ -88,13 +87,12 @@ constexpr bool traces() {
 }
 static_assert(traces(), "production request policy transitions");
 '''
-        self.assertTrue(COMPILER.is_file(), 'existing cross compiler required')
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'quota.cpp'
             path.write_text(code, encoding='utf8')
             for he_support in (0, 1):
                 with self.subTest(he_support=he_support):
-                    result = subprocess.run([str(COMPILER), '-std=c++17', '-fsyntax-only',
+                    result = subprocess.run([find_riscv_gxx(), '-std=c++17', '-fsyntax-only',
                                              '-DMOSAICO_BOARD', f'-DSOC_WIFI_HE_SUPPORT={he_support}',
                                              '-I', str(ROOT), str(path)], capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
