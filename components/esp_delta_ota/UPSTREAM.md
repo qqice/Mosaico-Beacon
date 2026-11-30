@@ -5,7 +5,7 @@
 - Pinned tree: `691c87db8e8dfede3455b0bcdd7a1c2dee50c173`, subdirectory `esp_delta_ota`.
 - Nested detools gitlink: `074929b6c97f0dbc931fc8876e1a7df83199b0c8` in https://github.com/eerimoq/detools.
 - Retained detools files: the C decoder, heatshrink decoder and headers, documentation, and `LICENSE`. Upstream CLI, Makefiles, examples and test apps are not used by this firmware or its native harness and are not vendored.
-- `UPSTREAM-SHA256SUMS` records SHA-256 of the retained upstream files before the local change below. All files other than `src/esp_delta_ota.c` remain byte-identical to that baseline. Upstream licenses are retained.
+- `UPSTREAM-SHA256SUMS` records the original CRLF-checkout digests for retained files before the local change below. Host tests normalize text line endings to CRLF and verify every retained file except the documented local patch to `src/esp_delta_ota.c`. Upstream licenses are retained.
 
 ## Local compatibility/safety patch
 

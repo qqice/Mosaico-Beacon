@@ -1,7 +1,7 @@
 # Mosaico Beacon · Orca 交接状态卡
 
 ## 1. 项目目标与技术栈
-ESP-Mosaico（ESP32-S31）硬件监看 Codex、Antigravity 额度、历史和会话；同时保留旧 StopWatch（ESP32-S3）兼容构建。
+ESP-Mosaico（ESP32-S31）硬件监看 Codex、Antigravity 额度、历史和会话；当前固件入口仅 `boards/mosaico/`。
 固件使用 ESP-IDF 6.1、C/C++ 和 LVGL；主机额度与 OTA 服务使用 Python，设备经 LAN/Tailscale 读取。
 
 ## 2. 核心模块地图
@@ -15,13 +15,12 @@ ESP-Mosaico（ESP32-S31）硬件监看 Codex、Antigravity 额度、历史和会
 - `fetch_repos.py`、`repos.json`、`patches/`：拉取固定版本的源码依赖并应用项目补丁。
 
 ## 3. 当前已完成进度
-- Windows 迁移基线记录为 `b4f9fd9`，保留在 `backup/pre-orca-migration`；建立时无未提交代码。
+- Windows 迁移基线 `b4f9fd9` 留在 `backup/pre-orca-migration`；`aeffb76`、`b4f9fd9` 忽略私有与临时文件，不自动复制到其他 Worktree。
 - `a0ad990`、`74c4f05`、`531cd40`：首份新额度唤醒转轮、引用文本边界和 OTA 数字进度。
 - `17eac3a`、`d8a5280`、`55735bf`：Mac 钥匙串赠金采集、Credits 旁余额显示、app-server 管道回收。
 - `28f7a17`、`aaba4e6`：兼容 v2 的 v3 多来源服务、Codex/AGY 额度页、DUAL/FOLLOW 可保存锁屏。
-- `aeffb76`、`b4f9fd9`：忽略私有与临时文件；不自动复制本地内容到其他 Worktree。
 - 最近部署记录：R89 在 ota_1 验收为 VALID、R88 留在 ota_0；Mac Orca CLI 双窗口供数已验证（本轮未重查设备或服务）。
-- 本轮清理：主机允许设置和读回 `lock_view_follow`、`smart_keepalive`；锁屏 BLE 断言对齐 `gaugeHold`；两套离线测试动态发现 GCC；M5GFX 公告 SHA 和链接与 `repos.json` 对齐。
+- 主机设置支持 `lock_view_follow`、`smart_keepalive`；锁屏 BLE 断言对齐 `gaugeHold`，两套离线测试动态发现 GCC。
 
 ## 4. 最小验证命令
 在仓库根目录使用有 `pyserial` 的 Python（可用 ESP-IDF venv）；macOS 用 `python3`，Windows 在已激活的 venv 中用 `python` 替代：
@@ -36,7 +35,7 @@ macmini：ESP-IDF Python 3.13.5、自动发现的 RISC-V GCC 15.2.0，三组 2/6
 
 ## 5. 已知坑点与当前阻塞项
 - `.worktreeinclude` 无复制条目；上述最小验证只需本机 Python/pyserial 和可发现的 C++17 工具链。
-- 完整构建还需 ESP-IDF 6.1（Windows 安装记录为 `C:\esp\v6.1\esp-idf`）；每个 Worktree 用 `fetch_repos.py` 按 `repos.json` 重建忽略的 `components/` 依赖，IDF 生成 `managed_components/`、`sdkconfig` 和构建输出。
+- 完整构建用 ESP-IDF 6.1.1；每个 Worktree 用 `fetch_repos.py` 按 `repos.json` 重建忽略的 `components/` 依赖，IDF 生成 `managed_components/`、`sdkconfig` 和构建输出。
 - Mac 生产配置、AGY 快照、钥匙串与 OTA 签名材料不复制；独立联调按 `docs/macos-service.md`、`docs/antigravity-quota.md` 另行配置。
 - AGY 现用 Mac Orca CLI 的状态栏；Chat/ACP 未验证可上报额度，无新快照时会老化，不能把它当主动轮询。
 - 其余 7 项侦察发现见 [SCOUT.md](SCOUT.md)；本轮未跑全套，无阻塞最小验证的问题。
@@ -58,3 +57,4 @@ IDF_PY_BUILD_JOBS=2 CMAKE_BUILD_PARALLEL_LEVEL=1 /usr/bin/time -p python3 "$IDF_
 - USB CDC：`python3 tools/mosaico_ota_update.py --port COM12`；maintenance 加 `--maintenance-sha <SHA256> --expected-version <版本>`，`--log <新文件>` 可选且独占写入。旧供电参数仅兼容保留；UART 不给板供电。
 - Wave 1 P0（`2f59e2e`、`80d2329`）：清理假 TTL、手动 OTA 死 API、文本夹具与死抓包装载器；保留验签、USB 会话及 Flash 检查、旧 `autoinstall` 读取。macmini IDF v6.1.1 S31 完整构建退出 0（121.88 秒，日志 `.artifacts/mosaico/wave1/build.log`）；102 项通过、1 项缺私有 CST92xx 参考而跳过。未签名、未发布或上板。
 - Wave 2 P1：移除历史实验前向写入/签名和两个 quota 薄层；保留正常遥测与 `normal_mah` 两字段。旧 GSJ2/GSJ3/GCT1/GCC1 只读识别，`debug gauge-legacy-recovery restore CONFIRM` 仅 CDC 单次恢复可信旧记录；GCC1 必须与 GCT1 配对，损坏/未知保持阻断。IDF v6.1.1 S31 dual-v2 完整构建退出 0（121.82 秒），App 3,510,784→3,358,576 字节；179 项测试全过，证据 `.artifacts/mosaico/wave2/final-build/verification.txt`。未发布或上板。
+- Wave 3 P2（构建基线 `f19ea0e`）：已退役 S3、网页 demo、一次性 ROM 迁移和 detools 非构建资料；保留 App Server 桥接、S31 overlays 与台架。5 项固定依赖校验、224 项单测、ASan/UBSan 差分 harness 全过；IDF v6.1.1 S31 dual-v2 完整构建 120.38 秒，`0.13.96-wave3` 为 3,358,544 字节，SHA256 `df74b5d6204990fefc73be2b79e897c9c0d29439c91e5278c3895157b709802c`，产物与证据在 `.artifacts/mosaico/wave3/verified/`。未签名、发布或上板。

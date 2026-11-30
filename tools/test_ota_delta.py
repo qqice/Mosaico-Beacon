@@ -31,7 +31,8 @@ class DeltaVendorTests(unittest.TestCase):
             with self.subTest(name=name):
                 # The inventory records the original digest of the one local patch.
                 if name != "src/esp_delta_ota.c":
-                    self.assertEqual(hashlib.sha256((vendor / name).read_bytes()).hexdigest(), sha)
+                    data = (vendor / name).read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+                    self.assertEqual(hashlib.sha256(data).hexdigest(), sha)
 
 
 class DeltaTests(unittest.TestCase):
