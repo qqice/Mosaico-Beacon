@@ -225,7 +225,33 @@ void TailnetQuota::publishFetchDiagnostics(FetchPath path, const FetchDiagnostic
     _fetch_diagnostics[static_cast<unsigned>(path)] = value;
     portEXIT_CRITICAL(&fetchDiagnosticsMux);
 }
-bool TailnetQuota::fetch(const char* token, char* body, size_t capacity, int& length, const char* pathOverride, int* httpStatus)
+void TailnetQuota::OtaConnection::close()
+{
+    if (!socket) return;
+    microlink_tcp_close(socket);
+    socket = nullptr;
+}
+
+// Connection can be repeated or contain a comma-separated list of tokens.
+static bool responseCloses(const char* headers)
+{
+    for (const char* field = headers; (field = strcasestr(field, "\r\nConnection:")); ) {
+        field += sizeof("\r\nConnection:") - 1;
+        for (const char* token = field; ; ) {
+            token += std::strspn(token, " \t");
+            const char* end = token + std::strcspn(token, ",\r\n");
+            const char* trimmed = end;
+            while (trimmed > token && (trimmed[-1] == ' ' || trimmed[-1] == '\t')) --trimmed;
+            if (trimmed - token == 5 && strncasecmp(token, "close", 5) == 0) return true;
+            if (*end != ',') break;
+            token = end + 1;
+        }
+    }
+    return false;
+}
+
+bool TailnetQuota::fetch(const char* token, char* body, size_t capacity, int& length, const char* pathOverride,
+                        int* httpStatus, OtaConnection* ota)
 {
     const int64_t started = esp_timer_get_time();
     const char* path = pathOverride ? pathOverride : _path;
@@ -233,8 +259,11 @@ bool TailnetQuota::fetch(const char* token, char* body, size_t capacity, int& le
         !std::strncmp(path, "/v1/ota/", 8) ? FetchPath::Ota :
         !pathOverride || !std::strcmp(path, "/v2/status") || !std::strcmp(path, "/v3/status") ? FetchPath::Quota : FetchPath::Other;
     const bool availabilityEnvelope = httpStatus && pathOverride && !std::strcmp(path,"/v3/status");
+    OtaConnection oneShot;
+    auto& connection = ota ? *ota : oneShot;
     FetchDiagnostics diagnostic{};
     auto finish = [&](FetchStage stage, bool result) {
+        if (!result) connection.close();
         diagnostic.stage = stage;
         diagnostic.result = result;
         if (httpStatus) *httpStatus = diagnostic.httpStatus;
@@ -245,14 +274,15 @@ bool TailnetQuota::fetch(const char* token, char* body, size_t capacity, int& le
     };
     length = 0;
     if (_pause_requested || !_client || !microlink_is_connected(_client)) return finish(FetchStage::NotReady, false);
-    if (!body || capacity < 2) return finish(FetchStage::Input, false);
-    auto* socket = microlink_tcp_connect(_client, _peer, _port, 7000);
+    if (!body || capacity < 2 || (ota && kind != FetchPath::Ota)) return finish(FetchStage::Input, false);
+    auto*& socket = connection.socket;
+    if (!socket) socket = microlink_tcp_connect(_client, _peer, _port, 7000);
     if (!socket) return finish(FetchStage::Connect, false);
     char request[640]{};
     const int requestLength =
         std::snprintf(request, sizeof(request),
-                      "GET %s HTTP/1.1\r\nHost: %s:%u\r\nAuthorization: Bearer %s\r\nConnection: close\r\n\r\n",
-                      pathOverride ? pathOverride : _path, _host, _port, token);
+                      "GET %s HTTP/1.1\r\nHost: %s:%u\r\nAuthorization: Bearer %s\r\nConnection: %s\r\n\r\n",
+                      path, _host, _port, token, ota ? "keep-alive" : "close");
     bool ok = requestLength > 0 && requestLength < static_cast<int>(sizeof(request)) &&
               microlink_tcp_send(socket, request, requestLength) == ESP_OK;
     std::memset(request, 0, sizeof(request));
@@ -261,6 +291,7 @@ bool TailnetQuota::fetch(const char* token, char* body, size_t capacity, int& le
     size_t used            = 0;
     char* payload          = nullptr;
     size_t contentLength   = 0;
+    bool keepConnection    = false;
     const int64_t deadline = esp_timer_get_time() + 10000000;
     while (ok && response && used < capacity + 2047 && esp_timer_get_time() < deadline) {
         const int count = microlink_tcp_recv(socket, response + used, capacity + 2047 - used, 2000);
@@ -293,21 +324,41 @@ bool TailnetQuota::fetch(const char* token, char* body, size_t capacity, int& le
                 ok = false;
                 break;
             }
-            if (!header || strcasestr(response, "\r\nTransfer-Encoding:")) {
+            if (!header || strcasestr(response, "\r\nTransfer-Encoding:") ||
+                (ota && (payload - response > 2048 || strcasestr(header + 17, "\r\nContent-Length:")))) {
                 failure = FetchStage::Header;
                 ok = false;
                 break;
             }
+            const char* value = header + 17;
+            if (ota) {
+                value += std::strspn(value, " \t");
+                if (*value < '0' || *value > '9') {
+                    failure = FetchStage::Header;
+                    ok = false;
+                    break;
+                }
+            }
             char* end       = nullptr;
-            unsigned long n = std::strtoul(header + 17, &end, 10);
+            unsigned long n = std::strtoul(value, &end, 10);
+            if (ota) end += std::strspn(end, " \t");
             if (!end || (*end != '\r' && *end != 0) || !n || n >= capacity) {
                 failure = end && (*end == '\r' || *end == 0) && n >= capacity ? FetchStage::Oversize : FetchStage::Header;
                 ok = false;
                 break;
             }
             contentLength = n;
+            keepConnection = ota && std::strncmp(response, "HTTP/1.1 ", 9) == 0 && !responseCloses(response);
         }
-        if (payload && used - static_cast<size_t>(payload - response) >= contentLength) break;
+        if (payload && used - static_cast<size_t>(payload - response) >= contentLength) {
+            // There is no next response in flight. Extra bytes are not a valid
+            // boundary for a subsequent GET on this stream.
+            if (ota && used - static_cast<size_t>(payload - response) != contentLength) {
+                failure = FetchStage::Header;
+                ok = false;
+            }
+            break;
+        }
     }
     ok = ok && response && payload && contentLength > 0 &&
          used - static_cast<size_t>(payload - response) >= contentLength;
@@ -317,7 +368,7 @@ bool TailnetQuota::fetch(const char* token, char* body, size_t capacity, int& le
         length              = contentLength;
     }
     free(response);
-    microlink_tcp_close(socket);
+    if (!keepConnection) connection.close();
     if (!ok && failure == FetchStage::None)
         failure = used >= capacity + 2047 ? FetchStage::Oversize :
             esp_timer_get_time() >= deadline ? FetchStage::Deadline : FetchStage::Incomplete;

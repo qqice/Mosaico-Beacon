@@ -535,6 +535,7 @@ bool resetDownloadForFullFallback()
     return true;
 }
 bool busy() { return active.load() || approvedRequest.load() || checkQueued.load() || checking.load() || installQueued.load() || rebootQueued.load() || bootPending.load(); }
+bool downloadActive() { return active.load(); }
 bool healthPending() { return bootPending.load(); }
 void copyHealthDiagnostic(HealthDiagnostic& out)
 {

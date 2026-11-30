@@ -45,6 +45,7 @@ bool finishDownload();
 bool installVerified(); // Network owner only, explicit consent or full-pipeline mode; manual flow does not reboot.
 uint32_t imageCapacity(); // Exact current-layout cap; unknown layout returns zero.
 bool busy();
+bool downloadActive(); // Network owner: stop issuing chunks after revocation.
 bool blocksTwt(); // Atomic control state, independent of UI snapshot lock contention.
 bool healthPending();
 // RAM-only coherent copy. evaluated/passed bits: app=1,gap=2,HAL=4,frame=8,

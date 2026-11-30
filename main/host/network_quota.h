@@ -123,7 +123,9 @@ private:
     static void task(void* arg);
     void run();
     bool fetch();
-    bool requestJson(const char* path, char* body, size_t capacity, int& used, int* httpStatus = nullptr);
+    struct OtaHttpConnection;
+    bool requestJson(const char* path, char* body, size_t capacity, int& used, int* httpStatus = nullptr,
+                     OtaHttpConnection* ota = nullptr);
 #ifdef MOSAICO_BOARD
     int64_t _quotaLegacyUntilUs = 0; // network owner only; never persisted
     std::atomic<bool> _receivedCodexQuota{false};

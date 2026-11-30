@@ -47,8 +47,20 @@ public:
     void start();
     void rebind();
     bool pause();  // Call only from the network owner, after HTTP requests finish.
+    // Network-owner scope for a single sequential OTA download.
+    class OtaConnection {
+    public:
+        OtaConnection() = default;
+        ~OtaConnection() { close(); }
+        OtaConnection(const OtaConnection&) = delete;
+        OtaConnection& operator=(const OtaConnection&) = delete;
+        void close();
+    private:
+        friend class TailnetQuota;
+        microlink_tcp_socket_t* socket = nullptr;
+    };
     bool fetch(const char* token, char* body, size_t capacity, int& length,
-               const char* pathOverride = nullptr, int* httpStatus = nullptr);
+               const char* pathOverride = nullptr, int* httpStatus = nullptr, OtaConnection* ota = nullptr);
     int state() const;
     bool ready() const;
     uint32_t ip() const;

@@ -4,6 +4,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from test_mosaico_provider_view import find_riscv_gxx
 
 R = Path(__file__).resolve().parents[1]
 CPP = (R / 'main/host/tailscale_transport.cpp').read_text(encoding='utf8')
@@ -25,7 +26,8 @@ class TailnetFetchDiagnosticsTests(unittest.TestCase):
         self.assertIn('heap_caps_calloc(1, capacity + 2048, MALLOC_CAP_SPIRAM)', FETCH)
         self.assertIn('std::memcpy(body, payload, contentLength)', FETCH)
         self.assertEqual(FETCH.count('microlink_tcp_connect('), 1)
-        self.assertEqual(FETCH.count('microlink_tcp_close('), 1)
+        self.assertEqual(CPP.count('microlink_tcp_close('), 1)
+        self.assertIn('if (!result) connection.close();', FETCH)
         self.assertNotIn('ESP_LOG', FETCH)
         self.assertNotIn('vTaskDelay', FETCH)
 
@@ -46,9 +48,6 @@ class TailnetFetchDiagnosticsTests(unittest.TestCase):
         self.assertIn('if (index >= 4) return {};', CPP)
 
     def test_compiled_actual_source_and_boundary_model(self):
-        compilers = sorted(Path('C:/Espressif/tools/riscv32-esp-elf').glob(
-            '*/riscv32-esp-elf/bin/riscv32-esp-elf-g++.exe'))
-        self.assertTrue(compilers, 'embedded compiler required for this source-only test')
         methods = CPP[CPP.index('TailnetQuota::FetchDiagnostics TailnetQuota::fetchDiagnostics('):]
         elapsed = re.search(r'diagnostic.elapsedMs = (.*?);', FETCH)[1]
         fallback = re.search(r'failure = (used >= capacity \+ 2047.*?);', FETCH, re.S)[1]
@@ -68,10 +67,10 @@ portMUX_TYPE fetchDiagnosticsMux = 0;
 constexpr int ESP_OK = 0, MALLOC_CAP_SPIRAM = 1;
 int64_t esp_timer_get_time();
 bool microlink_is_connected(microlink_s*);
-void* microlink_tcp_connect(microlink_s*, uint32_t, uint16_t, int);
-int microlink_tcp_send(void*, const char*, int);
-int microlink_tcp_recv(void*, char*, size_t, int);
-void microlink_tcp_close(void*);
+microlink_tcp_socket_t* microlink_tcp_connect(microlink_s*, uint32_t, uint16_t, int);
+int microlink_tcp_send(microlink_tcp_socket_t*, const char*, int);
+int microlink_tcp_recv(microlink_tcp_socket_t*, char*, size_t, int);
+void microlink_tcp_close(microlink_tcp_socket_t*);
 void* heap_caps_calloc(size_t, size_t, int);
 const char* strcasestr(const char*, const char*);
 '''
@@ -110,12 +109,14 @@ static_assert(unsigned(FetchStage::None)==0 && unsigned(FetchStage::Success)==12
             # This fetch-only harness intentionally has no full SDK. Keep the
             # accessor's numeric return type, without importing socket/WG APIs.
             (Path(directory) / 'microlink.h').write_text(
-                'typedef struct microlink_tcp_connect_diag microlink_tcp_connect_diag_t;\n', encoding='utf8')
+                'struct microlink_tcp_connect_diag_t;\n'
+                'using microlink_tcp_socket_t = struct microlink_tcp_socket;\n', encoding='utf8')
+            (Path(directory) / 'wireguardif_rx_stats.h').write_text('struct wireguardif_rx_stats_t;\n', encoding='utf8')
             source = Path(directory) / 'diagnostics.cpp'
             source.write_text(harness, encoding='utf8')
-            result = subprocess.run([str(compilers[-1]), '-std=c++17', '-Wall', '-Wextra', '-Werror',
+            result = subprocess.run([find_riscv_gxx(), '-std=c++17', '-Wall', '-Wextra', '-Werror',
                                      '-fsyntax-only', '-I', directory, '-I', str(R / 'main/host'),
-                                     '-I', str(R / 'components/microlink-source/components/microlink/components/wireguard_lwip/src'), str(source)],
+                                     str(source)],
                                     capture_output=True, text=True)
         log = R / '.artifacts/mosaico/tailnet-fetch-diagnostics-source-harness.log'
         log.parent.mkdir(parents=True, exist_ok=True)

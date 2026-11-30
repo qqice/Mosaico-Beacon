@@ -2151,7 +2151,21 @@ void NetworkQuota::run()
         wait(locked ? 5000 : 60000);
     }
 }
-bool NetworkQuota::requestJson(const char* path, char* body, size_t capacity, int& used, int* httpStatus)
+struct NetworkQuota::OtaHttpConnection {
+    TailnetQuota::OtaConnection tailnet;
+    esp_http_client_handle_t lan = nullptr;
+    ~OtaHttpConnection() { close(); }
+    void close()
+    {
+        tailnet.close();
+        if (!lan) return;
+        esp_http_client_cleanup(lan);
+        lan = nullptr;
+    }
+};
+
+bool NetworkQuota::requestJson(const char* path, char* body, size_t capacity, int& used, int* httpStatus,
+                               OtaHttpConnection* ota)
 {
     used = 0;
     if (httpStatus) *httpStatus = 0;
@@ -2160,7 +2174,7 @@ bool NetworkQuota::requestJson(const char* path, char* body, size_t capacity, in
     bool ok = false;
     if (GetTailnetQuota().enabled()) {
         // Fail closed: an enabled tailnet never falls back to LAN cleartext.
-        ok = GetTailnetQuota().fetch(_token, body, capacity, used, path, httpStatus);
+        ok = GetTailnetQuota().fetch(_token, body, capacity, used, path, httpStatus, ota ? &ota->tailnet : nullptr);
     } else {
         char requestUrl[288]{};
         std::strcpy(requestUrl, _url);
@@ -2178,18 +2192,26 @@ bool NetworkQuota::requestJson(const char* path, char* body, size_t capacity, in
         config.timeout_ms               = 7000;
         config.crt_bundle_attach        = esp_crt_bundle_attach;
         config.disable_auto_redirect    = true;
-        esp_http_client_handle_t client = esp_http_client_init(&config);
+        const bool reused = ota && ota->lan;
+        esp_http_client_handle_t client = reused ? ota->lan : esp_http_client_init(&config);
         if (!client) return false;
-        char authorization[136] = "Bearer ";
-        std::strcat(authorization, _token);
-        esp_http_client_set_header(client, "Authorization", authorization);
-        esp_http_client_set_header(client, "Accept", "application/json");
-        ok = esp_http_client_open(client, 0) == ESP_OK;
+        if (reused) {
+            ok = esp_http_client_set_url(client, requestUrl) == ESP_OK;
+        } else {
+            char authorization[136] = "Bearer ";
+            std::strcat(authorization, _token);
+            ok = esp_http_client_set_header(client, "Authorization", authorization) == ESP_OK &&
+                 esp_http_client_set_header(client, "Accept", "application/json") == ESP_OK &&
+                 (!ota || esp_http_client_set_header(client, "Connection", "keep-alive") == ESP_OK);
+            std::memset(authorization, 0, sizeof(authorization));
+        }
+        ok = ok && esp_http_client_open(client, 0) == ESP_OK;
         if (ok) {
-            esp_http_client_fetch_headers(client);
+            const int64_t contentLength = esp_http_client_fetch_headers(client);
             const int status = esp_http_client_get_status_code(client);
             if (httpStatus) *httpStatus = status;
-            ok = status == 200 || (httpStatus && status == 503 && path && std::strcmp(path,"/v3/status")==0);
+            ok = contentLength >= 0 && (!ota || contentLength < static_cast<int64_t>(capacity)) &&
+                (status == 200 || (httpStatus && status == 503 && path && std::strcmp(path,"/v3/status")==0));
         }
         while (ok && used < static_cast<int>(capacity) - 1) {
             int count = esp_http_client_read(client, body + used, capacity - 1 - used);
@@ -2201,9 +2223,12 @@ bool NetworkQuota::requestJson(const char* path, char* body, size_t capacity, in
             used += count;
         }
         ok = ok && esp_http_client_is_complete_data_received(client);
-        esp_http_client_close(client);
-        esp_http_client_cleanup(client);
-        std::memset(authorization, 0, sizeof(authorization));
+        if (ota && ok && esp_http_client_is_persistent_connection(client)) {
+            ota->lan = client;
+        } else {
+            if (ota) ota->lan = nullptr;
+            esp_http_client_cleanup(client);
+        }
     }
     body[used] = 0;
     return ok;
@@ -2322,8 +2347,11 @@ void NetworkQuota::updateFirmware()
     struct BodyScope {char* p;~BodyScope(){std::memset(p,0,BodyCapacity);}} bodyScope{body};
     std::memset(body,0,BodyCapacity);
     int used = 0;
+    OtaHttpConnection connection;
     MosaicoOtaBreadcrumb(2, 0); // manifest HTTP/parse
-    if (!requestJson("/v1/ota/manifest", body, BodyCapacity, used)) {
+    const bool manifestDownloaded = requestJson("/v1/ota/manifest", body, BodyCapacity, used, nullptr, &connection);
+    if (!MosaicoOta::downloadActive()) return;
+    if (!manifestDownloaded) {
         MosaicoOta::fail("manifest_download"); return;
     }
     if(used<=0||!JsonNestingValid(body,static_cast<size_t>(used))) {MosaicoOta::fail("manifest_json_depth");return;}
@@ -2351,6 +2379,17 @@ void NetworkQuota::updateFirmware()
     MosaicoOtaBreadcrumb(3, 0); // validation + inactive-slot erase
     if (!MosaicoOta::beginManifest(body)) return;
     const int64_t deadline = esp_timer_get_time() + 600LL * 1000000;
+    // A failed HTTP read cannot advance the hash-bound chunk's offset or
+    // write bytes. requestJson discards the broken stream before this retry.
+    const auto fetchChunk = [&](const char* path) {
+        for (unsigned attempt = 0; attempt < 3 && esp_timer_get_time() < deadline &&
+             MosaicoOta::downloadActive(); ++attempt) {
+            if (requestJson(path, body, BodyCapacity, used, nullptr, &connection))
+                return MosaicoOta::downloadActive();
+            if (attempt < 2 && MosaicoOta::downloadActive()) vTaskDelay(pdMS_TO_TICKS(300U << attempt));
+        }
+        return false;
+    };
     bool deltaCompleted=false;
     if(savedManifest&&MosaicoOta::runningImageDescriptor(baseImage)&&esp_timer_get_time()<deadline) {
         char baseSha[65];MosaicoDelta::hashHex(baseImage.hash,baseSha);
@@ -2358,7 +2397,8 @@ void NetworkQuota::updateFirmware()
         const int n=std::snprintf(path,sizeof(path),"/v1/ota/plan?base=%s&target=%s",baseSha,imageHash);
         MosaicoDelta::Plan plan{};
         MosaicoOta::recordWorkPhase(MosaicoOta::WorkPhase::Negotiating);
-        if(n>0&&n<static_cast<int>(sizeof(path))&&requestJson(path,body,BodyCapacity,used)&&
+        if(n>0&&n<static_cast<int>(sizeof(path))&&MosaicoOta::downloadActive()&&
+           requestJson(path,body,BodyCapacity,used,nullptr,&connection)&&
            MosaicoDelta::parsePlan(body,static_cast<size_t>(used),baseImage,signedTarget,plan)) {
             std::unique_ptr<uint8_t,PsramFree> patch(static_cast<uint8_t*>(
                 heap_caps_malloc(plan.size,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)));
@@ -2368,12 +2408,7 @@ void NetworkQuota::updateFirmware()
                 for(uint32_t offset=0;downloaded&&offset<plan.size;) {
                     std::snprintf(path,sizeof(path),"/v1/ota/delta?sha256=%s&offset=%lu",plan.sha256,
                                   static_cast<unsigned long>(offset));
-                    bool fetched=false;
-                    for(unsigned attempt=0;attempt<3&&esp_timer_get_time()<deadline;++attempt) {
-                        if(requestJson(path,body,BodyCapacity,used)){fetched=true;break;}
-                        if(attempt<2)vTaskDelay(pdMS_TO_TICKS(300U<<attempt));
-                    }
-                    if(!fetched){downloaded=false;break;}
+                    if(!fetchChunk(path)){downloaded=false;break;}
                     size_t count=0;
                     downloaded=MosaicoDelta::decodeChunk(body,static_cast<size_t>(used),offset,plan.size,
                                                         chunk,ChunkCapacity,count);
@@ -2382,7 +2417,8 @@ void NetworkQuota::updateFirmware()
                     MosaicoOta::recordTransferProgress(true,offset,plan.size);
                     vTaskDelay(pdMS_TO_TICKS(1));
                 }
-                deltaCompleted=downloaded&&esp_timer_get_time()<deadline&&
+                connection.close(); // Delta reconstruction does not use HTTP.
+                deltaCompleted=downloaded&&MosaicoOta::downloadActive()&&esp_timer_get_time()<deadline&&
                     MosaicoDelta::reconstruct(patch.get(),plan,baseImage,signedTarget,chunk,ChunkCapacity,deadline);
                 if(!deltaCompleted) {
                     // Codec/network/base/patch errors may retry this exact signed target
@@ -2394,6 +2430,7 @@ void NetworkQuota::updateFirmware()
         }
     }
     savedManifest.reset();
+    if (!MosaicoOta::downloadActive()) return;
     if(!deltaCompleted) MosaicoOta::recordTransferProgress(false,0,size);
     for (uint32_t offset = 0; !deltaCompleted && offset < size;) {
         MosaicoOtaBreadcrumb(4, offset); // probe before allocating HTTP/JSON
@@ -2407,15 +2444,11 @@ void NetworkQuota::updateFirmware()
         if (n <= 0 || n >= static_cast<int>(sizeof(path))) {
             MosaicoOta::fail("chunk_path"); return;
         }
-        bool downloaded = false;
         MosaicoOtaBreadcrumb(5, offset); // chunk HTTP
-        // A failed HTTP read never advances offset or writes bytes. Retrying
-        // this hash-bound chunk cannot mix releases or duplicate flash writes.
-        for (unsigned attempt = 0; attempt < 3 && esp_timer_get_time() < deadline; ++attempt) {
-            if (requestJson(path, body, BodyCapacity, used)) { downloaded = true; break; }
-            if (attempt < 2) vTaskDelay(pdMS_TO_TICKS(300U << attempt));
+        if (!fetchChunk(path)) {
+            if (MosaicoOta::downloadActive()) MosaicoOta::fail("chunk_download");
+            return;
         }
-        if (!downloaded) { MosaicoOta::fail("chunk_download"); return; }
         MosaicoOtaBreadcrumb(6, offset); // JSON allocation / decode / free
         if(used<=0||!JsonNestingValid(body,static_cast<size_t>(used))) {MosaicoOta::fail("chunk_json_depth");return;}
         cJSON* root = cJSON_ParseWithLength(body, static_cast<size_t>(used));
@@ -2435,6 +2468,7 @@ void NetworkQuota::updateFirmware()
         offset += static_cast<uint32_t>(count);
         vTaskDelay(pdMS_TO_TICKS(1));
     }
+    connection.close();
     MosaicoOtaBreadcrumb(8, size); // final hash/SDK verification
     if (![&]() { MosaicoHeapProbeScope probe(MosaicoHeapProbeStage::DownloadComplete); return heap_caps_check_integrity_all(true); }()) { MosaicoOta::fail("heap_after_download"); return; }
     if (!MosaicoOta::finishDownload()) return;
