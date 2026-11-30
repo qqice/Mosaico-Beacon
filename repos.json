@@ -22,9 +22,8 @@
         "patch": "patches/lvgl-idf61.patch"
     },
     {
-        "url": "https://github.com/CamM2325/microlink.git",
+        "url": "https://github.com/qqice/microlink.git",
         "path": "components/microlink-source",
-        "commit": "216da3300f0493b0860247d43f7af5ce29df63a5",
-        "patch": "patches/microlink-idf61.patch"
+        "commit": "c0d9ef6922e54a591a43c38f5cf6254ccf88ac0c"
     }
 ]

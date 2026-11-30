@@ -6,10 +6,8 @@ No downloads, devices, shared build or SDK writes.
 from pathlib import Path
 import hashlib
 import json
-import os
 import re
 import subprocess
-import tempfile
 import unittest
 import test_microlink_peer_probe as rv32
 
@@ -268,51 +266,28 @@ class DerpRtcTests(unittest.TestCase):
         self.assertIn('if (microlink_stop(ml) != ESP_OK)', destroy)
         self.assertLess(destroy.index('return;\n    }'),destroy.index('vQueueDelete('))
 
-    def test_full_20_file_patch_replay_reverse(self):
-        patch_file = ROOT/'patches/microlink-idf61.patch'
-        raw = patch_file.read_bytes()
-        sections = re.findall(rb'^diff --git a/(.*?) b/[^\n]+\n.*?(?=^diff --git |\Z)',raw,re.M|re.S)
-        self.assertEqual(len(sections),20)
-        RUN.mkdir(parents=True, exist_ok=True)
-        normalized_patch = RUN/'replay-normalized.patch'
-        normalized_patch.write_bytes(raw.replace(b'\r\n',b'\n'))
-        with tempfile.TemporaryDirectory(dir=RUN) as temporary:
-            isolated = Path(temporary)
-            # Outside repository semantics, without creating or modifying a .git.
-            env = {**os.environ, 'GIT_CEILING_DIRECTORIES':str(isolated.parent)}
-            upstream = {}
-            for encoded in sections:
-                name = encoded.decode()
-                result = subprocess.run(['git','-C',str(REPO),'show','HEAD:'+name],capture_output=True)
-                upstream[name] = result.stdout if result.returncode == 0 else None
-                if result.returncode == 0:
-                    target = isolated/name
-                    target.parent.mkdir(parents=True,exist_ok=True)
-                    target.write_bytes(result.stdout)
-            commands = []
-            def apply(*arguments):
-                args = ['git','apply',*arguments,str(normalized_patch)]
-                result = subprocess.run(args,cwd=isolated,env=env,capture_output=True,text=True)
-                commands.append({'args':args,'returncode':result.returncode,'output':result.stdout+result.stderr})
-                self.assertEqual(result.returncode,0,result.stderr)
-            apply('--check')
-            apply()
-            for name in upstream:
-                self.assertEqual((isolated/name).read_bytes().replace(b'\r\n',b'\n'),
-                                 (REPO/name).read_bytes().replace(b'\r\n',b'\n'),name)
-            apply('--reverse','--check')
-            apply('--reverse')
-            for name, original in upstream.items():
-                if original is None:
-                    self.assertFalse((isolated/name).exists(),name)
-                else:
-                    self.assertEqual((isolated/name).read_bytes().replace(b'\r\n',b'\n'),original.replace(b'\r\n',b'\n'),name)
-            head = subprocess.check_output(['git','-C',str(REPO),'rev-parse','HEAD'],text=True).strip()
-            self.assertEqual(head,'216da3300f0493b0860247d43f7af5ce29df63a5')
-            (RUN/'patch-replay.json').write_text(json.dumps({
-                'nested_head':head,'file_count':20,'normalized_forward_source_equivalence':True,
-                'normalized_reverse_upstream_equivalence':True,'commands':commands,
-                'patch_sha256':hashlib.sha256(raw).hexdigest()},indent=2))
+    def test_fork_pin_matches_imported_tree(self):
+        manifest = json.loads((ROOT / 'repos.json').read_text(encoding='utf-8'))
+        dependency, = (entry for entry in manifest if ROOT / entry['path'] == REPO)
+        self.assertEqual(dependency['url'], 'https://github.com/qqice/microlink.git')
+        self.assertNotIn('patch', dependency)
+
+        git = ['git', '-C', str(REPO)]
+        self.assertEqual(subprocess.check_output(
+            [*git, 'remote', 'get-url', 'origin'], text=True).strip(), dependency['url'])
+        self.assertEqual(subprocess.check_output(
+            [*git, 'rev-parse', 'HEAD'], text=True).strip(), dependency['commit'])
+        self.assertEqual(subprocess.run(
+            [*git, 'symbolic-ref', '--quiet', 'HEAD'], capture_output=True).returncode, 1)
+
+        # Independent oracle: the complete tree produced by applying the old
+        # overlay to its upstream pin, including modes and mixed line endings.
+        self.assertEqual(subprocess.check_output(
+            [*git, 'rev-parse', 'HEAD^{tree}'], text=True).strip(),
+            'a169a1ea7b328d51c59c901cb8b5fe417150df95')
+        self.assertEqual(subprocess.check_output(
+            [*git, 'status', '--porcelain', '--untracked-files=all']), b'')
+        self.assertEqual(subprocess.check_output([*git, 'ls-files', '--others', '-z']), b'')
 
 
 if __name__ == '__main__':

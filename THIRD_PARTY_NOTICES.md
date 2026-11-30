@@ -55,12 +55,18 @@ with those terms.
 | fmt | 11.0.2, vendored by mooncake_log | Copyright (c) 2012-present Victor Zverovich | [source](https://github.com/fmtlib/fmt/tree/11.0.2) |
 | smooth_ui_toolkit | `2c8b6c572192047636c78ea3ae95dc5be4955fce` | Copyright (c) 2023 Forairaaaaa | [source](https://github.com/Forairaaaaa/smooth_ui_toolkit/tree/2c8b6c572192047636c78ea3ae95dc5be4955fce) |
 | LVGL | `85aa60d18b3d5e5588d7b247abf90198f07c8a63` | Copyright (c) 2025 LVGL Kft | [source](https://github.com/lvgl/lvgl/tree/85aa60d18b3d5e5588d7b247abf90198f07c8a63) |
-| MicroLink | `216da3300f0493b0860247d43f7af5ce29df63a5` plus the project patch in `patches/microlink-idf61.patch` | Copyright (c) 2025-2026 Cameron Malone | [source](https://github.com/CamM2325/microlink/tree/216da3300f0493b0860247d43f7af5ce29df63a5) |
+| MicroLink | `c0d9ef6922e54a591a43c38f5cf6254ccf88ac0c` | Copyright (c) 2025-2026 Cameron Malone | [Mosaico fork source](https://github.com/qqice/microlink/tree/c0d9ef6922e54a591a43c38f5cf6254ccf88ac0c), based on [upstream revision](https://github.com/CamM2325/microlink/tree/216da3300f0493b0860247d43f7af5ce29df63a5) |
 | ThorVG | 0.15.3, bundled with the pinned LVGL revision above | Copyright (c) 2020-2025 notice for the ThorVG Project (see CONTRIBUTORS) | [bundled source](https://github.com/lvgl/lvgl/tree/85aa60d18b3d5e5588d7b247abf90198f07c8a63/src/libs/thorvg) |
 
 LVGL contains optional third-party modules. Mosaico Beacon uses the LVGL core
 with its bundled ThorVG vector engine and built-in Montserrat fonts; the font's
 separate SIL Open Font License is reproduced below.
+
+The pinned MicroLink source retains the separate licenses for bundled
+[wireguard-lwIP](https://github.com/qqice/microlink/blob/c0d9ef6922e54a591a43c38f5cf6254ccf88ac0c/components/microlink/components/wireguard_lwip/LICENSE)
+(Copyright (c) 2021 Daniel Hope, BSD-3-Clause) and its
+[X25519 implementation](https://github.com/qqice/microlink/blob/c0d9ef6922e54a591a43c38f5cf6254ccf88ac0c/components/microlink/components/wireguard_lwip/src/crypto/refc/x25519-license.txt),
+as well as [MicroLink's X25519 notice](https://github.com/qqice/microlink/blob/c0d9ef6922e54a591a43c38f5cf6254ccf88ac0c/x25519-license.txt).
 
 ## Apache License 2.0 dependencies
 
