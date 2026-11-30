@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Serve the latest Codex quota snapshot to trusted devices on a local network.
+"""Serve quota snapshots to trusted devices on a local network.
 
-The service deliberately exposes one read-only endpoint.  It is intended for a
-private LAN during development; deploy it behind Tailscale or HTTPS before
-making it reachable outside that network.
+The service deliberately exposes read-only endpoints. It is intended for a
+private LAN or tailnet; use HTTPS before exposing it outside that network.
 """
 
 from __future__ import annotations
@@ -28,6 +27,7 @@ from quota_dashboard import DashboardStore, normalize_quota_dashboard
 from ota_release import ImmutableReleaseStore
 from quota_trend import project as unavailable_trend
 from api_credit_poll import ApiCreditCollector, valid_organization
+from agy_quota import AgyQuotaStore, quota_status
 
 
 POLL_SECONDS = 60.0
@@ -46,6 +46,7 @@ class ServiceConfig:
     ota_delta_base_dir: Path | None = None
     ota_delta_max_percent: int = 60
     api_credit_org: str | None = None
+    agy_snapshot_path: Path | None = None
 
 
 def load_config(path: Path) -> ServiceConfig:
@@ -101,8 +102,19 @@ def load_config(path: Path) -> ServiceConfig:
     api_credit_org = raw.get("api_credit_org")
     if api_credit_org is not None and not valid_organization(api_credit_org):
         raise BridgeError("invalid api_credit_org")
+    agy_value = raw.get("agy_snapshot_path")
+    agy_path = None
+    if agy_value is not None:
+        if not isinstance(agy_value, str) or not agy_value or Path(agy_value).is_absolute():
+            raise BridgeError("invalid agy_snapshot_path")
+        try:
+            agy_path = (config_parent / agy_value).resolve()
+        except (ValueError, OSError, RuntimeError) as exc:
+            raise BridgeError("invalid agy_snapshot_path") from exc
+        if agy_path == config_parent or not agy_path.is_relative_to(config_parent):
+            raise BridgeError("agy_snapshot_path must stay under the configuration directory")
     return ServiceConfig(host, port, token, tuple(dict.fromkeys(x for x in additional if x != host)), history_path,
-                         delta_enabled, delta_path, delta_percent, api_credit_org)
+                         delta_enabled, delta_path, delta_percent, api_credit_org, agy_path)
 
 
 class SnapshotStore:
@@ -238,7 +250,7 @@ def encode_status_v2(body: dict[str, Any], api_credit: ApiCreditCollector | None
     return json.dumps(body, separators=(",", ":"), allow_nan=False).encode("utf-8")
 
 
-def make_handler(store: SnapshotStore, device_token: str, history: HistoryStore | None = None, dashboard: DashboardStore | None = None, release_store: ImmutableReleaseStore | None = None, api_credit: ApiCreditCollector | None = None) -> type[BaseHTTPRequestHandler]:
+def make_handler(store: SnapshotStore, device_token: str, history: HistoryStore | None = None, dashboard: DashboardStore | None = None, release_store: ImmutableReleaseStore | None = None, api_credit: ApiCreditCollector | None = None, agy: AgyQuotaStore | None = None) -> type[BaseHTTPRequestHandler]:
     dashboard = dashboard if dashboard is not None else DashboardStore()
     class QuotaHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -274,7 +286,7 @@ def make_handler(store: SnapshotStore, device_token: str, history: HistoryStore 
                 self.end_headers()
                 self.wfile.write(payload)
                 return
-            if self.path not in {"/v1/status", "/v1/history", "/v2/status", "/v2/history"}:
+            if self.path not in {"/v1/status", "/v1/history", "/v2/status", "/v2/history", "/v3/status"}:
                 self.send_error(HTTPStatus.NOT_FOUND)
                 return
             authorization = self.headers.get("Authorization", "")
@@ -298,11 +310,23 @@ def make_handler(store: SnapshotStore, device_token: str, history: HistoryStore 
                 available = True # Honest cold/empty history is still a valid document.
             elif self.path == "/v2/status":
                 body, available = dashboard.status()
+            elif self.path == "/v3/status":
+                body, available = dashboard.status()
+                now = int(time.time())
+                agy_body, agy_available = agy.status(now) if agy else quota_status(None, now)
+                body.update(version=3, server_epoch=now, agy=agy_body)
+                if api_credit is not None:
+                    credit = api_credit.status()
+                    body["api_credit"] = credit
+                    available |= credit["state"] == "ok"
+                # The body.available field still describes Codex only. Keep
+                # serving a usable provider when another provider is cold.
+                available |= agy_available
             else:
                 body, available = store.status()
             payload = (encode_status_v2(body, api_credit) if self.path == "/v2/status"
                        else json.dumps(body, separators=(",", ":"), allow_nan=False).encode("utf-8"))
-            if len(payload) > (8192 if self.path == "/v2/status" else 32768):
+            if len(payload) > (8192 if self.path in {"/v2/status", "/v3/status"} else 32768):
                 self.send_error(HTTPStatus.INTERNAL_SERVER_ERROR)
                 return
             self.send_response(HTTPStatus.OK if available else HTTPStatus.SERVICE_UNAVAILABLE)
@@ -337,10 +361,11 @@ def run(args: argparse.Namespace) -> int:
         stop = threading.Event()
         worker = threading.Thread(target=run_collector, args=(collector, stop), daemon=True)
         api_credit = ApiCreditCollector(config.api_credit_org) if config.api_credit_org else None
+        agy = AgyQuotaStore(config.agy_snapshot_path) if config.agy_snapshot_path is not None else None
         api_worker = (threading.Thread(target=api_credit.run, args=(stop,), daemon=True, name="api-credit-poll")
                       if api_credit is not None else None)
         for host in (config.server_host,)+config.additional_hosts:
-            servers.append(ThreadingHTTPServer((host, config.server_port), make_handler(collector._store, config.device_token, history, collector._dashboard, release_store, api_credit)))
+            servers.append(ThreadingHTTPServer((host, config.server_port), make_handler(collector._store, config.device_token, history, collector._dashboard, release_store, api_credit, agy)))
     except (BridgeError, OSError, ValueError) as exc:
         for server in servers: server.server_close()
         print(f"QUOTA SERVICE ERROR {exc}", file=sys.stderr)
