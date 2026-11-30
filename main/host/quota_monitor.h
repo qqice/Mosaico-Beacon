@@ -32,9 +32,22 @@ struct QuotaMonitorApiCredit {
     uint32_t expiresEpoch = 0;
     uint32_t capturedEpoch = 0;
 };
+enum class AgyQuotaState : uint8_t { Unavailable, Observed, Stale };
+struct AgyGroup {
+    // 0: five-hour window, 1: weekly window. Never mix model groups.
+    std::array<QuotaMonitorWindow, 2> windows{};
+};
+struct AgyQuota {
+    AgyQuotaState state = AgyQuotaState::Unavailable;
+    uint32_t observedEpoch = 0;
+    std::array<AgyGroup, 2> groups{}; // Gemini, then third-party.
+};
 struct QuotaMonitorSnapshot {
     std::array<QuotaMonitorBucket, QuotaMonitorMaxBuckets> buckets{};
     QuotaMonitorApiCredit apiCredit{};
+    AgyQuota agy{};
+    uint32_t serverEpoch = 0;
+    uint64_t serverReceivedAtUs = 0;
     uint8_t bucketCount = 0;
     uint32_t totalBuckets = 0;
     bool truncated = false;
@@ -52,6 +65,8 @@ struct QuotaMonitorSnapshot {
 };
 bool InitQuotaMonitor();
 uint32_t QuotaMonitorRevision();
-bool ApplyQuotaMonitor(const char* json, std::size_t length, uint32_t receivedAtMs);
+struct QuotaMonitorApplied { bool codex = false, agy = false; };
+bool ApplyQuotaMonitor(const char* json, std::size_t length, uint32_t receivedAtMs,
+                       QuotaMonitorApplied* applied = nullptr);
 bool CopyQuotaMonitor(QuotaMonitorSnapshot& out, uint32_t nowMs);
 bool QuotaMonitorRejectionSelfTest();

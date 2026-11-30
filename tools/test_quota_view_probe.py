@@ -16,8 +16,8 @@ GETTER = DOT.split('const char* text(lv_obj_t* obj) {', 1)[1].split('\n}', 1)[0]
 
 class QuotaViewProbeTests(unittest.TestCase):
     def test_reads_actual_retained_text_not_reformatted_backend(self):
-        self.assertIn('mosaico_dot::text(_lockQuota)', BODY)
-        self.assertIn('mosaico_dot::text(_lockResetTime)', BODY)
+        self.assertIn('mosaico_dot::text(dual ? _dualRows[0].quota : followsAgy ? _followAgyRows[0].quota : _lockQuota)', BODY)
+        self.assertIn('mosaico_dot::text(dual ? _dualRows[0].reset : followsAgy ? _followAgyRows[0].reset : _lockResetTime)', BODY)
         self.assertIn('state(obj, Kind::Text)', GETTER)
         self.assertIn('return s ? s->text : nullptr;', GETTER)
         setter = DOT.split('void setText(lv_obj_t* obj,', 1)[1].split('\nlv_obj_t* createMeter(', 1)[0]
@@ -25,7 +25,7 @@ class QuotaViewProbeTests(unittest.TestCase):
         self.assertIn('_quotaRevision', BODY)
         self.assertEqual(BODY.count('QuotaMonitorRevision()'), 1)
         self.assertNotIn('_quota->', BODY)
-        for field in ('page=%u', 'locked=%u', 'ui_rev=%u', 'backend_rev=%u', 'lock_quota=', 'lock_reset='):
+        for field in ('page=%u', 'locked=%u', 'ui_rev=%u', 'backend_rev=%u', 'agy_known=%u', 'lock_quota=', 'lock_reset='):
             self.assertIn(field, BODY)
 
     def test_readonly_and_app_guard_covers_inspection(self):
@@ -55,16 +55,23 @@ class QuotaViewProbeTests(unittest.TestCase):
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <array>
 struct lv_obj_t {};
+constexpr auto LV_OBJ_FLAG_HIDDEN=1;
+bool lv_obj_has_flag(lv_obj_t*,int); lv_obj_t* lv_obj_get_parent(lv_obj_t*);
 namespace mosaico_dot { const char* text(lv_obj_t*); }
 uint32_t QuotaMonitorRevision();
 struct CodexMicroView {
   bool ready() const;
   bool debugQuotaDisplay(char*, std::size_t) const;
   lv_obj_t *_lockQuota=nullptr, *_lockResetTime=nullptr;
-  uint32_t _quotaRevision=0;
+  lv_obj_t *_lockDual=nullptr,*_lockFollowAgy=nullptr,*_apiCreditFooter=nullptr;
+  struct Row {lv_obj_t *quota=nullptr,*reset=nullptr;};
+  std::array<Row,3> _dualRows{}; std::array<Row,2> _followAgyRows{};
+  uint32_t _quotaRevision=0,_wakeReelStarts=0; uint8_t _agyKnownMask=0;
   enum class Page { Command }; Page _page=Page::Command;
-  bool _locked=false;
+  bool _locked=false,_suppressed=false,_settingsOpen=false,_settingsAnimating=false,_showAgy=false;
+  struct Settings {struct Config {bool lockViewFollow=false;} effectiveConfig;} _displaySettings;
 };
 ''' + 'bool CodexMicroView::debugQuotaDisplay(' + BODY
         with tempfile.TemporaryDirectory() as folder:

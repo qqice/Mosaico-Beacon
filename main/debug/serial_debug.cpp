@@ -1240,9 +1240,9 @@ void SerialDebug::handleLine(char* line)
             const auto s=MosaicoDisplay::snapshot(); const auto& c=s.effectiveConfig;
             char details[512]{};
             std::snprintf(details,sizeof(details),
-                "charge_timeout=%lu battery_timeout=%lu charge_brightness=%u battery_brightness=%u lock_brightness=%u burn_in=%d lock_wifi_minutes=%u lock_ble_minutes=%u smart_keepalive=%d temporary=%d lease_remaining_s=%lu runtime_revision=%lu revision=%lu saved_revision=%lu pending=%d error=%ld",
+                "charge_timeout=%lu battery_timeout=%lu charge_brightness=%u battery_brightness=%u lock_brightness=%u burn_in=%d lock_wifi_minutes=%u lock_ble_minutes=%u smart_keepalive=%d lock_view_follow=%d temporary=%d lease_remaining_s=%lu runtime_revision=%lu revision=%lu saved_revision=%lu pending=%d error=%ld",
                 static_cast<unsigned long>(c.chargeTimeoutSeconds),static_cast<unsigned long>(c.batteryTimeoutSeconds),
-                c.chargeBrightness,c.batteryBrightness,c.lockBrightness,c.burnIn,c.lockWifiMinutes,c.lockBleMinutes,c.smartKeepalive,s.temporary,
+                c.chargeBrightness,c.batteryBrightness,c.lockBrightness,c.burnIn,c.lockWifiMinutes,c.lockBleMinutes,c.smartKeepalive,c.lockViewFollow,s.temporary,
                 static_cast<unsigned long>(s.remainingLeaseSeconds),static_cast<unsigned long>(s.runtimeRevision),
                 static_cast<unsigned long>(s.revision),static_cast<unsigned long>(s.savedRevision),s.pending,static_cast<long>(s.error));
             WifiSettingsSnapshot w{};
@@ -2452,7 +2452,7 @@ void SerialDebug::handleLine(char* line)
             result("quota-view", "FAIL", "expected=no_arguments readonly=1");
             return;
         }
-        char details[192]{};
+        char details[224]{};
         const bool ok = _app.debugQuotaDisplay(details, sizeof(details));
         result("quota-view", ok ? "PASS" : "SKIP", details);
         return;
@@ -2806,7 +2806,7 @@ void SerialDebug::printHelp()
     debugPrintf("DBG HELP standby-sleep on [lease_s=180,30..300] | standby-sleep off | standby-sleep auto CONFIRM | standby-sleep status automatic_default=profile UART_wake_preamble_required=1\r\n");
     debugPrintf("DBG HELP settings get | settings set <field> <int> [lease_s=180,30..600] | settings restore | settings save CONFIRM\r\n");
     debugPrintf("DBG HELP settings ui numeric_editor_diagnostic=1 no_input_text=1\r\n");
-    debugPrintf("DBG HELP settings fields=charge_timeout:0,15,30,60,120,300,600 battery_timeout:15,30,45,60 charge_brightness:10..100 battery_brightness:10..100 lock_brightness:0..100 burn_in:0,1 smart_keepalive:0,1 lock_wifi_minutes:1,2,5,10,15,30,60 lock_ble_minutes:1,2,5,10,15,30,60\r\n");
+    debugPrintf("DBG HELP settings fields=charge_timeout:0,15,30,60,120,300,600 battery_timeout:15,30,45,60 charge_brightness:10..100 battery_brightness:10..100 lock_brightness:0..100 burn_in:0,1 smart_keepalive:0,1 lock_view_follow:0,1 lock_wifi_minutes:1,2,5,10,15,30,60 lock_ble_minutes:1,2,5,10,15,30,60\r\n");
     debugPrintf("DBG HELP settings wifi list | save <base64JSON_ssid_password_only> | forget <base64SSID> | restart CONFIRM physical_local_console_trust=1 base64_crc_not_security=1 save_async=1 restart_requires_saved=1\r\n");
 #endif
 

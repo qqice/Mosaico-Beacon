@@ -2,6 +2,7 @@
 #include "dot_patterns.h"
 #include "dot_render_model.h"
 #include "credit_reel.h"
+#include "quota_provider_view.h"
 #include <cstring>
 #include <new>
 
@@ -71,7 +72,8 @@ constexpr detail::Glyph otaGlyphs[] = {
     {'K',{17,18,20,24,20,18,17}}, {'P',{30,17,17,30,16,16,16}},
     {'F',{31,16,16,30,16,16,16}},
     {'I',{14,4,4,4,4,4,14}}, {'S',{15,16,16,14,1,1,30}},
-    {'V',{17,17,17,17,17,10,4}}, {'Y',{17,17,10,4,4,4,4}}
+    {'V',{17,17,17,17,17,10,4}}, {'Y',{17,17,10,4,4,4,4}},
+    {'X',{17,17,10,4,10,17,17}}
 };
 constexpr const detail::Glyph& uiGlyph(char c) {
     for (const auto& g : otaGlyphs) if (g.key == c) return g;
@@ -223,7 +225,8 @@ void event(lv_event_t* e) {
         const auto* mask = masks[index >= 0 && index < maskCount ? index : static_cast<int>(Icon::Unknown)];
         for (int y = 0; y < 9; ++y) for (int x = 0; x < 9; ++x) {
             bool lit = (mask[y] & (1 << (8 - x))) != 0;
-            if (s->icon == Icon::Battery && !s->valid) {
+            const bool compactBattery = s->icon == Icon::BatteryCompact;
+            if ((s->icon == Icon::Battery || compactBattery) && !s->valid) {
                 // An explicit full-height question mark, never an empty battery.
                 lit = (masks[8][y] & (1 << (8 - x))) != 0;
             } else if (s->icon == Icon::Battery) {
@@ -240,6 +243,15 @@ void event(lv_event_t* e) {
             if (lit && ((s->icon == Icon::Battery && s->valid && m.pulse) ||
                 ((s->icon == Icon::Arrow || s->icon == Icon::Download || s->icon == Icon::Chip) && m.pulse)))
                 dsc.bg_color = lv_color_mix(lv_color_hex(0xFFFFFF), dsc.bg_color, static_cast<uint8_t>(m.pulse));
+            if (compactBattery && s->valid) {
+                lit = (y==2 || y==6) ? x>=1 && x<=7 :
+                    y>=3 && y<=5 && (x==1 || x==7 || (x==8 && y==4));
+                if (x>=2 && x<=6 && y>=3 && y<=5) {
+                    lit = true;
+                    if (static_cast<unsigned>((x-2)*3+5-y)>=mosaico_provider::compactBatteryDots(s->level))
+                        dsc.bg_color=lv_color_hex(0x26333B);
+                }
+            }
             if (lit) dot(layer, dsc, ox + detail::projectedX(x, p, 1000), oy + y * p, d);
         }
     }
@@ -357,8 +369,9 @@ lv_obj_t* createIcon(lv_obj_t* parent, Icon icon, int size, uint32_t color) {
 void setIcon(lv_obj_t* obj, Icon icon, uint32_t color, uint8_t level, bool valid) {
     auto* s = state(obj, Kind::Icon);
     if (!s) return;
-    level = icon == Icon::Battery && valid ? static_cast<uint8_t>(detail::min(100, level)) : 100;
-    valid = icon == Icon::Battery ? valid : true;
+    const bool battery = icon == Icon::Battery || icon == Icon::BatteryCompact;
+    level = battery && valid ? static_cast<uint8_t>(detail::min(100, level)) : 100;
+    valid = battery ? valid : true;
     if (s->icon == icon && s->color == color && s->level == level && s->valid == valid) return;
     s->icon = icon; s->color = color; s->level = level; s->valid = valid;
     lv_obj_invalidate(obj);

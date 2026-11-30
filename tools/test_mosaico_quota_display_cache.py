@@ -81,6 +81,7 @@ constexpr bool cases() {
 }
 constexpr bool backendAgeCases() {
  Harness h;h.copyValid=true;h.replacement.ageSecondsAtReceipt=120;h.replacement.receivedAtUs=5000000;
+ h.replacement.capturedEpoch=100000;
  QuotaMonitorSnapshot copied;
  for(uint64_t elapsed : {10ULL,11ULL,480ULL,481ULL}) {
   h.clockUs=h.replacement.receivedAtUs+elapsed*1000000;
@@ -91,6 +92,21 @@ constexpr bool backendAgeCases() {
  return true;
 }
 static_assert(backendAgeCases(),"backend true age preserves receipt age and stale/availability boundaries");
+constexpr bool providerAgeCases() {
+ Harness h;h.copyValid=true;
+ h.replacement.serverEpoch=100000;h.replacement.serverReceivedAtUs=5000000;
+ h.replacement.agy.state=AgyQuotaState::Observed;h.replacement.agy.observedEpoch=99800;
+ h.replacement.agy.groups[0].windows[0]={true,0,300,100001};
+ h.replacement.agy.groups[0].windows[1]={true,7123,10080,105000};
+ QuotaMonitorSnapshot copied;
+ h.clockUs=5000000;
+ if(!h.CopyQuotaMonitor(copied,0) || copied.available || !copied.agy.groups[0].windows[0].available)return false;
+ h.clockUs=6000000;
+ if(!h.CopyQuotaMonitor(copied,0) || copied.agy.groups[0].windows[0].available || !copied.agy.groups[0].windows[1].available)return false;
+ h.clockUs=806000000;
+ return h.CopyQuotaMonitor(copied,0) && copied.agy.state==AgyQuotaState::Stale && copied.agy.groups[0].windows[1].available;
+}
+static_assert(providerAgeCases(),"AGY clock, stale state and windows age independently");
 constexpr bool wrapCases() {
  Harness h;h.copyValid=true;h.replacement.bucketCount=1;h.replacement.capturedEpoch=100000;
  h.replacement.revision=10;h.replacement.receivedAtMs=1000;h.replacement.receivedAtUs=1000000;

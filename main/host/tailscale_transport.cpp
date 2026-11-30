@@ -225,17 +225,19 @@ void TailnetQuota::publishFetchDiagnostics(FetchPath path, const FetchDiagnostic
     _fetch_diagnostics[static_cast<unsigned>(path)] = value;
     portEXIT_CRITICAL(&fetchDiagnosticsMux);
 }
-bool TailnetQuota::fetch(const char* token, char* body, size_t capacity, int& length, const char* pathOverride)
+bool TailnetQuota::fetch(const char* token, char* body, size_t capacity, int& length, const char* pathOverride, int* httpStatus)
 {
     const int64_t started = esp_timer_get_time();
     const char* path = pathOverride ? pathOverride : _path;
     const FetchPath kind = !std::strcmp(path, "/v1/history") || !std::strcmp(path, "/v2/history") ? FetchPath::History :
         !std::strncmp(path, "/v1/ota/", 8) ? FetchPath::Ota :
-        !pathOverride || !std::strcmp(path, "/v2/status") ? FetchPath::Quota : FetchPath::Other;
+        !pathOverride || !std::strcmp(path, "/v2/status") || !std::strcmp(path, "/v3/status") ? FetchPath::Quota : FetchPath::Other;
+    const bool availabilityEnvelope = httpStatus && pathOverride && !std::strcmp(path,"/v3/status");
     FetchDiagnostics diagnostic{};
     auto finish = [&](FetchStage stage, bool result) {
         diagnostic.stage = stage;
         diagnostic.result = result;
+        if (httpStatus) *httpStatus = diagnostic.httpStatus;
         const int64_t ms = (esp_timer_get_time() - started) / 1000;
         diagnostic.elapsedMs = ms <= 0 ? 0 : ms > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(ms);
         publishFetchDiagnostics(kind, diagnostic);
@@ -285,7 +287,8 @@ bool TailnetQuota::fetch(const char* token, char* body, size_t capacity, int& le
                 const unsigned long n = std::strtoul(header + 17, nullptr, 10);
                 diagnostic.contentLength = n > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(n);
             }
-            if (std::strncmp(response, "HTTP/1.1 200 ", 13) != 0 && std::strncmp(response, "HTTP/1.0 200 ", 13) != 0) {
+            if (std::strncmp(response, "HTTP/1.1 200 ", 13) != 0 && std::strncmp(response, "HTTP/1.0 200 ", 13) != 0 &&
+                !(availabilityEnvelope && (std::strncmp(response,"HTTP/1.1 503 ",13)==0 || std::strncmp(response,"HTTP/1.0 503 ",13)==0))) {
                 failure = FetchStage::HttpStatus;
                 ok = false;
                 break;

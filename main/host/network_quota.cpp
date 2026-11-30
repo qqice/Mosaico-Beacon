@@ -170,7 +170,7 @@ void NetworkQuota::refreshWhileLocked()
 #ifdef MOSAICO_BOARD
 void NetworkQuota::notifyStartupProgress()
 {
-    if (_accepted.load() == 0) notifyOtaQueued();
+    if (!_receivedCodexQuota.load()) notifyOtaQueued();
 }
 void NetworkQuota::notifyOtaQueued()
 {
@@ -1792,7 +1792,7 @@ void NetworkQuota::run()
         if (locked && !wasLocked) {
 #ifdef MOSAICO_BOARD
             // Consume once per owner boot, including already accepted or live-TWT cases.
-            firstQuotaBootstrap = firstQuotaRefresh.takeOnLock(_accepted != 0);
+            firstQuotaBootstrap = firstQuotaRefresh.takeOnLock(_receivedCodexQuota.load());
 #if SOC_WIFI_HE_SUPPORT
             firstQuotaBootstrap = firstQuotaBootstrap && !_twt.live();
 #endif
@@ -2152,15 +2152,16 @@ void NetworkQuota::run()
         wait(locked ? 5000 : 60000);
     }
 }
-bool NetworkQuota::requestJson(const char* path, char* body, size_t capacity, int& used)
+bool NetworkQuota::requestJson(const char* path, char* body, size_t capacity, int& used, int* httpStatus)
 {
     used = 0;
+    if (httpStatus) *httpStatus = 0;
     if (!body || capacity < 2) return false;
     body[0] = 0;
     bool ok = false;
     if (GetTailnetQuota().enabled()) {
         // Fail closed: an enabled tailnet never falls back to LAN cleartext.
-        ok = GetTailnetQuota().fetch(_token, body, capacity, used, path);
+        ok = GetTailnetQuota().fetch(_token, body, capacity, used, path, httpStatus);
     } else {
         char requestUrl[288]{};
         std::strcpy(requestUrl, _url);
@@ -2187,7 +2188,9 @@ bool NetworkQuota::requestJson(const char* path, char* body, size_t capacity, in
         ok = esp_http_client_open(client, 0) == ESP_OK;
         if (ok) {
             esp_http_client_fetch_headers(client);
-            ok = esp_http_client_get_status_code(client) == 200;
+            const int status = esp_http_client_get_status_code(client);
+            if (httpStatus) *httpStatus = status;
+            ok = status == 200 || (httpStatus && status == 503 && path && std::strcmp(path,"/v3/status")==0);
         }
         while (ok && used < static_cast<int>(capacity) - 1) {
             int count = esp_http_client_read(client, body + used, capacity - 1 - used);
@@ -2222,14 +2225,29 @@ bool NetworkQuota::fetch()
 #ifdef MOSAICO_BOARD
     std::unique_ptr<char[]> body(new (std::nothrow) char[8193]);
     int used = 0;
+    if (!body) return false;
+    const auto stamp = esp_timer_get_time();
+    const bool legacy = stamp < _quotaLegacyUntilUs;
+    int http = 0;
+    bool ok = requestJson(legacy ? "/v2/status" : "/v3/status", body.get(), 8193, used, &http);
+    if (!legacy && !ok && http == 404) {
+        // Older hub: fall back only for an explicit unknown route, not for
+        // auth, transport failure, or an empty response from a current hub.
+        _quotaLegacyUntilUs = stamp + 300000000;
+        ok = requestJson("/v2/status", body.get(), 8193, used, &http);
+    }
     const uint32_t now = static_cast<uint32_t>(esp_timer_get_time() / 1000);
-    if (!body || !requestJson("/v2/status", body.get(), 8193, used) ||
-        !ApplyQuotaMonitor(body.get(), used, now)) return false;
+    QuotaMonitorApplied offered{};
+    if (!ok || !ApplyQuotaMonitor(body.get(), used, now, &offered) || http != 200) return false;
+    // A valid metadata envelope (e.g. API credits only) is not a fresh quota.
+    // Keep the one-shot Codex cold bootstrap independent of AGY availability.
+    if (!offered.codex) return offered.agy;
+    _receivedCodexQuota.store(true);
     // Keep legacy diagnostics populated from the canonical bucket, without
     // collapsing the independently stored monitor's buckets/windows.
     std::unique_ptr<QuotaMonitorSnapshot> snapshot(new (std::nothrow) QuotaMonitorSnapshot());
     if (!snapshot || !CopyQuotaMonitor(*snapshot, now)) return false;
-    for (std::size_t i = 0; i < snapshot->bucketCount; ++i) {
+    for (std::size_t i = 0; snapshot->available && i < snapshot->bucketCount; ++i) {
         const auto& bucket = snapshot->buckets[i];
         if (std::strcmp(bucket.id, "codex")) continue;
         const QuotaMonitorWindow* selected = nullptr;
@@ -2239,7 +2257,7 @@ bool NetworkQuota::fetch()
                 selected = &window;
         if (selected) GetHostBridge().applyNetworkUsage(selected->remainingBasisPoints, selected->resetEpoch,
             snapshot->capturedEpoch, static_cast<uint8_t>(std::min<uint16_t>(snapshot->resetCredits, 99)),
-            now - snapshot->ageSecondsAtReceipt * 1000U);
+            now - snapshot->ageSeconds * 1000U);
         break;
     }
     return true;

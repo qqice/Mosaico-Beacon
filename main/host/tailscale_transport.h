@@ -47,7 +47,8 @@ public:
     void start();
     void rebind();
     bool pause();  // Call only from the network owner, after HTTP requests finish.
-    bool fetch(const char* token, char* body, size_t capacity, int& length, const char* pathOverride = nullptr);
+    bool fetch(const char* token, char* body, size_t capacity, int& length,
+               const char* pathOverride = nullptr, int* httpStatus = nullptr);
     int state() const;
     bool ready() const;
     uint32_t ip() const;

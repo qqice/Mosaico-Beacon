@@ -174,6 +174,7 @@ class DotWidgetsTests(unittest.TestCase):
             self.skipTest("C++ compiler unavailable; actual constexpr gate remains build-time")
         result = subprocess.run([compiler, "-std=c++17", "-fsyntax-only", "-DLV_CONF_SKIP",
                                  "-I" + str(ROOT / "components/lvgl"),
+                                 "-I" + str(ROOT / "main"),
                                  str(VIEW / "dot_widgets.cpp")], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         # Compile actual textLayout/validBounds with dimensions read from the view,

@@ -31,7 +31,7 @@ struct DisplayAge {
         const uint64_t age = ageMs / 1000U;
         snapshot.ageSeconds = static_cast<uint32_t>(age > UINT32_MAX ? UINT32_MAX : age);
         snapshot.stale = age > 130;
-        snapshot.available = age <= 600;
+        snapshot.available = snapshot.capturedEpoch != 0 && age <= 600;
     }
 };
 // Never present a previous window's percentage as current after its deadline.

@@ -60,27 +60,59 @@ QuotaMonitorApiCredit readApiCredit(const cJSON* root)
         (credit.expiresEpoch && credit.expiresEpoch <= credit.capturedEpoch)) return unavailable;
     return credit;
 }
-bool parse(const char* json, std::size_t length, QuotaMonitorSnapshot& next)
+AgyQuota readAgy(const cJSON* root, uint32_t now)
 {
-    if (!json || !length || length > 8192 || !JsonNestingValid(json, length)) return false;
-    std::unique_ptr<cJSON, decltype(&cJSON_Delete)> root(cJSON_ParseWithLength(json, length), cJSON_Delete);
-    uint32_t version = 0, resetCredits = 0;
-    const auto* buckets = cJSON_GetObjectItemCaseSensitive(root.get(), "buckets");
-    const auto* truncated = cJSON_GetObjectItemCaseSensitive(root.get(), "truncated");
-    const auto* credits = cJSON_GetObjectItemCaseSensitive(root.get(), "reset_credits");
-    if (!root || !cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root.get(), "available")) ||
-        !number(root.get(), "version", 2, 2, version) ||
-        !number(root.get(), "captured_epoch", 1, UINT32_MAX, next.capturedEpoch) ||
-        !number(root.get(), "age_seconds", 0, 120, next.ageSecondsAtReceipt) ||
+    AgyQuota quota{};
+    const auto* source = cJSON_GetObjectItemCaseSensitive(root, "agy");
+    char state[12]{};
+    if (!cJSON_IsObject(source) || !text(source, "state", state, false)) return {};
+    if (!std::strcmp(state,"observed")) quota.state = AgyQuotaState::Observed;
+    else if (!std::strcmp(state,"stale")) quota.state = AgyQuotaState::Stale;
+    else return {};
+    if (!number(source,"observed_epoch",1,now,quota.observedEpoch)) return {};
+    const auto* groups = cJSON_GetObjectItemCaseSensitive(source,"groups");
+    const int count = cJSON_GetArraySize(groups);
+    if (!cJSON_IsArray(groups) || count > static_cast<int>(quota.groups.size())) return {};
+    unsigned found = 0;
+    for (int i = 0; i < count; ++i) {
+        const auto* group = cJSON_GetArrayItem(groups,i);
+        char id[16]{};
+        if (!cJSON_IsObject(group) || !text(group,"id",id,false)) continue;
+        const size_t index = !std::strcmp(id,"gemini") ? 0 : !std::strcmp(id,"third_party") ? 1 : 2;
+        if (index >= quota.groups.size()) continue;
+        if (found & (1u<<index)) { quota.groups[index] = {}; continue; }
+        found |= 1u<<index;
+        const auto* windows = cJSON_GetObjectItemCaseSensitive(group,"windows");
+        if (!cJSON_IsObject(windows)) continue;
+        for (size_t w = 0; w < 2; ++w) {
+            const auto* window = cJSON_GetObjectItemCaseSensitive(windows,w ? "7d" : "5h");
+            uint32_t bp = 0, reset = 0;
+            if (!cJSON_IsObject(window) || !text(window,"state",state,false) || std::strcmp(state,"known") ||
+                !number(window,"remaining_bp",0,10000,bp) || !number(window,"reset_epoch",now,UINT32_MAX,reset) || reset == now) continue;
+            quota.groups[index].windows[w] = {true,static_cast<uint16_t>(bp),w ? 10080u : 300u,reset};
+        }
+    }
+    return quota;
+}
+
+bool parseCodex(const cJSON* root, QuotaMonitorSnapshot& next)
+{
+    uint32_t resetCredits = 0;
+    const auto* buckets = cJSON_GetObjectItemCaseSensitive(root, "buckets");
+    const auto* truncated = cJSON_GetObjectItemCaseSensitive(root, "truncated");
+    const auto* credits = cJSON_GetObjectItemCaseSensitive(root, "reset_credits");
+    if (!cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "available")) ||
+        !number(root, "captured_epoch", 1, UINT32_MAX, next.capturedEpoch) ||
+        !number(root, "age_seconds", 0, 120, next.ageSecondsAtReceipt) ||
         !cJSON_IsArray(buckets) || cJSON_GetArraySize(buckets) < 1 ||
         cJSON_GetArraySize(buckets) > static_cast<int>(QuotaMonitorMaxBuckets) ||
         !cJSON_IsBool(truncated)) return false;
     next.bucketCount = static_cast<uint8_t>(cJSON_GetArraySize(buckets));
-    if (!number(root.get(), "total_buckets", next.bucketCount, UINT32_MAX, next.totalBuckets)) return false;
+    if (!number(root, "total_buckets", next.bucketCount, UINT32_MAX, next.totalBuckets)) return false;
     next.truncated = cJSON_IsTrue(truncated);
     if (next.truncated != (next.totalBuckets > next.bucketCount)) return false;
     if (!cJSON_IsNull(credits)) {
-        if (!number(root.get(), "reset_credits", 0, UINT16_MAX, resetCredits)) return false;
+        if (!number(root, "reset_credits", 0, UINT16_MAX, resetCredits)) return false;
         next.resetCreditsKnown = true;
         next.resetCredits = static_cast<uint16_t>(resetCredits);
     }
@@ -128,10 +160,29 @@ bool parse(const char* json, std::size_t length, QuotaMonitorSnapshot& next)
             }
         }
     }
-    // An absent or invalid optional field cannot invalidate the base Codex data.
-    next.apiCredit = readApiCredit(root.get());
-    next.available = true;
     return true;
+}
+
+bool parse(const char* json, std::size_t length, QuotaMonitorSnapshot& next)
+{
+    if (!json || !length || length > 8192 || !JsonNestingValid(json, length)) return false;
+    std::unique_ptr<cJSON, decltype(&cJSON_Delete)> root(cJSON_ParseWithLength(json, length), cJSON_Delete);
+    uint32_t version = 0;
+    if (!cJSON_IsObject(root.get()) || !number(root.get(),"version",2,3,version)) return false;
+    next.available = parseCodex(root.get(),next);
+    if (!next.available) {
+        if (version == 2) return false;
+        next.capturedEpoch = next.ageSecondsAtReceipt = next.totalBuckets = next.bucketCount = 0;
+        next.truncated = next.resetCreditsKnown = false;
+        next.resetCredits = 0;
+    }
+    // Optional providers cannot invalidate the base Codex data, or each other.
+    next.apiCredit = readApiCredit(root.get());
+    if (version == 3) {
+        if (!number(root.get(),"server_epoch",1,UINT32_MAX,next.serverEpoch)) return next.available;
+        next.agy = readAgy(root.get(),next.serverEpoch);
+    }
+    return next.available || next.serverEpoch != 0;
 }
 }
 
@@ -141,24 +192,49 @@ bool InitQuotaMonitor()
     return mutex != nullptr;
 }
 uint32_t QuotaMonitorRevision() { return revision.load(); }
-bool ApplyQuotaMonitor(const char* json, std::size_t length, uint32_t receivedAtMs)
+bool ApplyQuotaMonitor(const char* json, std::size_t length, uint32_t receivedAtMs, QuotaMonitorApplied* applied)
 {
+    if (applied) *applied = {};
     if (!mutex) return false;
     std::unique_ptr<QuotaMonitorSnapshot> next(new (std::nothrow) QuotaMonitorSnapshot());
     if (!next || !parse(json, length, *next)) return false;
+    QuotaMonitorApplied offered{next->available,false};
+    for (const auto& group : next->agy.groups) for (const auto& window : group.windows)
+        offered.agy |= window.available;
     next->receivedAtMs = receivedAtMs;
     if (xSemaphoreTake(mutex, pdMS_TO_TICKS(50)) != pdTRUE) return false;
-    if (current && next->capturedEpoch < current->capturedEpoch) {
-        xSemaphoreGive(mutex);
-        return true; // Acknowledge without replacing newer data.
-    }
     next->receivedAtUs = static_cast<uint64_t>(esp_timer_get_time());
+    if (next->serverEpoch) next->serverReceivedAtUs = next->receivedAtUs;
+    if (current) {
+        if (next->capturedEpoch < current->capturedEpoch) {
+            // Keep the original timestamp; an AGY-only response cannot make
+            // an older Codex quota fresh, or replace what the user saw.
+            next->buckets = current->buckets;
+            next->bucketCount = current->bucketCount;
+            next->totalBuckets = current->totalBuckets;
+            next->truncated = current->truncated;
+            next->resetCreditsKnown = current->resetCreditsKnown;
+            next->resetCredits = current->resetCredits;
+            next->capturedEpoch = current->capturedEpoch;
+            next->ageSecondsAtReceipt = current->ageSecondsAtReceipt;
+            next->receivedAtMs = current->receivedAtMs;
+            next->receivedAtUs = current->receivedAtUs;
+            offered.codex = false;
+        }
+        if (next->serverEpoch < current->serverEpoch) {
+            next->agy = current->agy;
+            next->serverEpoch = current->serverEpoch;
+            next->serverReceivedAtUs = current->serverReceivedAtUs;
+            offered.agy = false;
+        }
+    }
     next->revision = current ? current->revision + 1 : 1;
     auto* old = current;
     current = next.release();
     revision.store(current->revision);
     xSemaphoreGive(mutex);
     delete old;
+    if (applied) *applied = offered;
     return true;
 }
 bool CopyQuotaMonitor(QuotaMonitorSnapshot& out, uint32_t nowMs)
@@ -175,7 +251,14 @@ bool CopyQuotaMonitor(QuotaMonitorSnapshot& out, uint32_t nowMs)
     const uint64_t age = out.ageMilliseconds / 1000U;
     out.ageSeconds = static_cast<uint32_t>(age > UINT32_MAX ? UINT32_MAX : age);
     out.stale = age > 130;
-    out.available = age <= 600;
+    out.available = out.capturedEpoch != 0 && age <= 600;
+    const uint64_t wallAge = nowUs >= out.serverReceivedAtUs ? (nowUs - out.serverReceivedAtUs) / 1000000U : 0;
+    const uint64_t serverNow = out.serverEpoch + wallAge;
+    if (out.serverEpoch && out.agy.observedEpoch) {
+        if (serverNow > static_cast<uint64_t>(out.agy.observedEpoch) + 900U) out.agy.state = AgyQuotaState::Stale;
+        for (auto& group : out.agy.groups) for (auto& window : group.windows)
+            if (window.available && window.resetEpoch <= serverNow) window.available = false;
+    }
     return true;
 }
 bool QuotaMonitorRejectionSelfTest()
@@ -190,6 +273,23 @@ bool QuotaMonitorRejectionSelfTest()
         temporary->apiCredit.present || temporary->buckets[0].windows[0].available ||
         temporary->buckets[0].windows[1].remainingBasisPoints != 9700)
         return false;
+    constexpr char agyOnly[] = "{\"version\":3,\"available\":false,\"server_epoch\":1796031001,"
+        "\"agy\":{\"state\":\"observed\",\"observed_epoch\":1796030601,\"groups\":[{\"id\":\"gemini\","
+        "\"windows\":{\"5h\":{\"state\":\"known\",\"remaining_bp\":0,\"reset_epoch\":1796031305},"
+        "\"7d\":{\"state\":\"known\",\"remaining_bp\":7247,\"reset_epoch\":1796600105}}},"
+        "{\"id\":\"third_party\",\"windows\":{\"5h\":{\"state\":\"known\","
+        "\"remaining_bp\":10000,\"reset_epoch\":0}}}]}}";
+    {
+        std::unique_ptr<QuotaMonitorSnapshot> independent(new (std::nothrow) QuotaMonitorSnapshot());
+        if (!independent || !parse(agyOnly,sizeof(agyOnly)-1,*independent) || independent->available ||
+            independent->bucketCount || independent->serverEpoch!=1796031001 ||
+            independent->agy.state!=AgyQuotaState::Observed ||
+            !independent->agy.groups[0].windows[0].available ||
+            independent->agy.groups[0].windows[0].remainingBasisPoints!=0 ||
+            independent->agy.groups[0].windows[0].durationMinutes!=300 ||
+            independent->agy.groups[0].windows[1].remainingBasisPoints!=7247 ||
+            independent->agy.groups[1].windows[0].available) return false;
+    }
     struct ApiFixture {
         const char* value;
         ApiCreditState state;

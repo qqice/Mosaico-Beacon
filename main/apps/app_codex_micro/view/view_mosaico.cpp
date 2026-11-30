@@ -8,6 +8,7 @@
 #include "api_credit_display.h"
 #include "quota_trend_geometry.h"
 #include "quota_display_cache.h"
+#include "quota_provider_view.h"
 #include "session_status_model.h"
 #include "lock_session_geometry.h"
 #include "keyboard_style_model.h"
@@ -117,6 +118,31 @@ void formatCountdown(mosaico_time::Countdown time, char* out, size_t size, bool 
         static_cast<unsigned long long>(time.minutes / 60), static_cast<unsigned long long>(time.minutes % 60));
     else std::snprintf(out, size, "%llum", static_cast<unsigned long long>(time.minutes));
 }
+void hidden(lv_obj_t* obj, bool hide) {
+    if (!obj || lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN)==hide) return;
+    if (hide) lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_remove_flag(obj, LV_OBJ_FLAG_HIDDEN);
+}
+constexpr uint32_t ProviderUnknown = 0x72808D, ProviderWindow = 0x96A4AF;
+void providerPercentage(const mosaico_provider::Reading& reading, unsigned decimal, char (&out)[12]) {
+    if (!reading.known) { std::snprintf(out, sizeof(out), "--"); return; }
+    const unsigned bp=reading.bp;
+    if (decimal==2) std::snprintf(out,sizeof(out),"%u.%02u%%",bp/100,bp%100);
+    else if (decimal==1) {
+        const unsigned tenths=mosaico_provider::roundedTenths(reading.bp);
+        std::snprintf(out,sizeof(out),"%u.%u%%",tenths/10,tenths%10);
+    } else std::snprintf(out,sizeof(out),"%u%%",bp/100);
+}
+void compactTimer(const mosaico_provider::Reading& reading,uint64_t now,char (&out)[24]) {
+    const uint64_t seconds=reading.known && reading.reset>now ? reading.reset-now : 0;
+    formatCountdown({reading.known,(seconds+59)/60},out,sizeof(out),false);
+}
+void rightText(lv_obj_t* obj,int x,int y,int maxWidth,int pitch,const char* value,uint32_t color) {
+    const int cols=std::max(1,static_cast<int>(std::strlen(value))*6-1);
+    const int width=cols*std::max(1,std::min(pitch,maxWidth/cols));
+    place(obj,x-width,y); lv_obj_set_width(obj,width);
+    setText(obj,value,color);
+}
 }
 namespace view {
 CodexMicroView::CodexMicroView() : _firstQuotaLockGate(lv_tick_get()) {}
@@ -138,8 +164,10 @@ bool CodexMicroView::debugQuotaDisplay(char* out, std::size_t capacity) const {
     std::snprintf(out, capacity, "SKIP");
     if (!ready()) return false;
     // Inspect the retained dot glyphs, not a freshly formatted backend snapshot.
-    const char* quota = mosaico_dot::text(_lockQuota);
-    const char* reset = mosaico_dot::text(_lockResetTime);
+    const bool dual=_locked && !lv_obj_has_flag(_lockDual,LV_OBJ_FLAG_HIDDEN);
+    const bool followsAgy=_locked && !dual && !lv_obj_has_flag(_lockFollowAgy,LV_OBJ_FLAG_HIDDEN);
+    const char* quota = mosaico_dot::text(dual ? _dualRows[0].quota : followsAgy ? _followAgyRows[0].quota : _lockQuota);
+    const char* reset = mosaico_dot::text(dual ? _dualRows[0].reset : followsAgy ? _followAgyRows[0].reset : _lockResetTime);
     if (quota == nullptr || reset == nullptr) return false;
     char quotaText[33]{}, resetText[33]{};
     const auto copyAscii = [](const char* source, char (&dest)[33]) {
@@ -151,14 +179,16 @@ bool CodexMicroView::debugQuotaDisplay(char* out, std::size_t capacity) const {
     copyAscii(quota, quotaText);
     copyAscii(reset, resetText);
     const bool apiFooter = _page == Page::Command && !_locked && !_suppressed &&
-        !_settingsOpen && !_settingsAnimating &&
+        !_settingsOpen && !_settingsAnimating && !_showAgy &&
         !lv_obj_has_flag(_apiCreditFooter, LV_OBJ_FLAG_HIDDEN) &&
         !lv_obj_has_flag(lv_obj_get_parent(_apiCreditFooter), LV_OBJ_FLAG_HIDDEN);
     std::snprintf(out, capacity,
-                  "page=%u locked=%u ui_rev=%u backend_rev=%u lock_quota=\"%s\" lock_reset=\"%s\" wake_reels=%u api_footer=%u",
+                  "page=%u locked=%u ui_rev=%u backend_rev=%u agy_known=%u lock_quota=\"%s\" lock_reset=\"%s\" wake_reels=%u api_footer=%u provider=%s lock_view=%s",
                   static_cast<unsigned>(_page), static_cast<unsigned>(_locked),
                   static_cast<unsigned>(_quotaRevision), static_cast<unsigned>(QuotaMonitorRevision()),
-                  quotaText, resetText, static_cast<unsigned>(_wakeReelStarts), static_cast<unsigned>(apiFooter));
+                  static_cast<unsigned>(_agyKnownMask),
+                  quotaText, resetText, static_cast<unsigned>(_wakeReelStarts), static_cast<unsigned>(apiFooter),
+                  _showAgy?"agy":"codex", _displaySettings.effectiveConfig.lockViewFollow?"follow":"dual");
     return true;
 }
 
@@ -181,12 +211,14 @@ void CodexMicroView::init(lv_obj_t* parent) {
     for (size_t i = 0; i < 3; ++i) { _resetIcons[i] = createIcon(_root, Icon::ResetCard, 28, Gray); place(_resetIcons[i], 70 + i * 34, 22); }
     _resetCount = label(_root, 174, 26, 84, "?", &lv_font_montserrat_20);
     _quotaPage = lv_obj_create(_root); panel(_quotaPage, 20, 64, 440, 360, 0);
-    lv_obj_add_flag(_quotaPage, LV_OBJ_FLAG_EVENT_BUBBLE); lv_obj_set_scroll_dir(_quotaPage, LV_DIR_VER);
-    _quotaStatus = createText(_quotaPage, 440, 78); place(_quotaStatus, 0, 116); setText(_quotaStatus, "--", Gray);
+    lv_obj_add_flag(_quotaPage, LV_OBJ_FLAG_EVENT_BUBBLE);
+    _codexBody=lv_obj_create(_quotaPage); panel(_codexBody,0,0,440,360,0);
+    lv_obj_add_flag(_codexBody,LV_OBJ_FLAG_EVENT_BUBBLE); lv_obj_set_scroll_dir(_codexBody,LV_DIR_VER);
+    _quotaStatus = createText(_codexBody, 440, 78); place(_quotaStatus, 0, 116); setText(_quotaStatus, "--", Gray);
     for (size_t i = 0; i < _cards.size(); ++i) {
-        _cards[i] = lv_obj_create(_quotaPage); panel(_cards[i], 0, static_cast<int>(i) * 362, 436, 350, 0);
+        _cards[i] = lv_obj_create(_codexBody); panel(_cards[i], 0, static_cast<int>(i) * 362, 436, 350, 0);
         lv_obj_add_flag(_cards[i], LV_OBJ_FLAG_EVENT_BUBBLE);
-        _cardTitles[i] = label(_cards[i], 14, 0, 408, "", &lv_font_montserrat_20);
+        _cardTitles[i] = label(_cards[i], 14, 0, 286, "", &lv_font_montserrat_20);
         lv_obj_set_height(_cardTitles[i], 30); lv_label_set_long_mode(_cardTitles[i], LV_LABEL_LONG_MODE_DOTS);
         _cardBadges[i] = createText(_cards[i], 408, 40, 5, 0xE9EDF2); place(_cardBadges[i], 14, 0);
         _cardValues[i] = createText(_cards[i], 160, 56, 4); place(_cardValues[i], 52, 48);
@@ -207,6 +239,7 @@ void CodexMicroView::init(lv_obj_t* parent) {
         lv_obj_set_height(_cardMeta[i], 30); lv_label_set_long_mode(_cardMeta[i], LV_LABEL_LONG_MODE_DOTS);
         lv_obj_add_flag(_cards[i], LV_OBJ_FLAG_HIDDEN);
     }
+    initQuotaProviders();
     {
         using namespace mosaico_api_credit;
         // The server supplies a single organisation balance, so only one
@@ -296,6 +329,8 @@ void CodexMicroView::init(lv_obj_t* parent) {
     _lockClock = createText(_lockPanel, 240, 64, 8, Orange); place(_lockClock, 120, 64);
     setText(_lockClock, "--:--", Orange);
     _lockQuota = createText(_lockPanel, 400, 90, 12); place(_lockQuota, 40, 148);
+    auto* lockCodexTitle=createText(_lockPanel,360,26,3,0xE9EDF2);
+    place(lockCodexTitle,60,128); setText(lockCodexTitle,"CODEX",0xE9EDF2);
     _lockCreditCoin = createIcon(_lockPanel, Icon::Coin, 42, Gold);
     if (_lockCreditCoin) lv_obj_add_flag(_lockCreditCoin, LV_OBJ_FLAG_HIDDEN);
     _lockResetIcon = createIcon(_lockPanel, Icon::Hourglass, 28, Cyan);
@@ -304,6 +339,7 @@ void CodexMicroView::init(lv_obj_t* parent) {
     _lockBattery = label(_lockPanel, 0, 334, 1, "?", &lv_font_montserrat_20);
     lv_obj_set_size(_lockBattery, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     initLockSessions();
+    initLockProviders();
     lv_obj_add_flag(_lockPanel, LV_OBJ_FLAG_HIDDEN);
     _overlay = lv_obj_create(_root); panel(_overlay, 0, 0, 480, 480, 0);
     lv_obj_set_style_bg_opa(_overlay, LV_OPA_TRANSP, 0);
@@ -317,6 +353,12 @@ void CodexMicroView::init(lv_obj_t* parent) {
     lv_obj_add_flag(_rotationCurtain, LV_OBJ_FLAG_HIDDEN);
     bool widgetsReady = _lockSessionNumbers[5] && _sessionsCounts && _sessionsLink && _sessionNumbers[5] && _settingsStatus && _lockClock && _clockDate && _rotationCurtain && _otaButton && _otaButtonLabel && _otaStageIcon && _otaTitle && _otaModeBadge && _otaPhase && _otaPercent && _otaMeter && _otaArrow && _otaImageIcon && _otaSignatureIcon && _otaSlotNumbers[0] && _otaSlotNumbers[1] && _otaChips[0] && _otaChips[1] && _wifiIcon && _batteryIcon && _boltIcon && _resetCount && _quotaStatus && _clockIcon && _footer && _historyClock && _historyAge && _historyChart && _trendHint && _lockQuota && _lockBatteryIcon && _lockResetIcon && _lockResetTime;
     widgetsReady = widgetsReady && _lockCreditCoin;
+    widgetsReady = widgetsReady && lockCodexTitle && _codexBody && _agyBody && _agyTitle && _agyGroupButton && _agyGroupLabel &&
+        _lockDual && _lockDualClock && _lockDualBattery && _lockDualBolt && _lockFollowAgy && _lockFollowAgyTitle;
+    for (size_t i=0;i<2;++i) widgetsReady = widgetsReady && _providerButtons[i] && _providerLabels[i] &&
+        _agyRows[i].quota && _agyRows[i].reset && _agyRows[i].meter && _agyRows[i].hourglass &&
+        _followAgyRows[i].quota && _followAgyRows[i].reset && _followAgyRows[i].hourglass;
+    for (const auto& row:_dualRows) widgetsReady = widgetsReady && row.quota && row.reset;
     widgetsReady = widgetsReady && _apiCreditFooter && _apiCreditIcon && _apiCreditAmount && _apiCreditDate;
     for (auto* number : _lockSessionNumbers) widgetsReady = widgetsReady && number;
     for (auto* icon : _resetIcons) widgetsReady = widgetsReady && icon;
@@ -332,6 +374,187 @@ void CodexMicroView::init(lv_obj_t* parent) {
     if (!GetHAL().isDisplayOrientationHealthy()) { _rotationFault = true; cancelOrientation(); }
     GetHAL().setMotionIdle(_rotationFault);
 }
+void CodexMicroView::initQuotaProviders() {
+    _agyBody=lv_obj_create(_quotaPage); panel(_agyBody,0,0,440,360,0);
+    lv_obj_add_flag(_agyBody,LV_OBJ_FLAG_EVENT_BUBBLE);
+    _agyTitle=createText(_agyBody,408,40,5,0xE9EDF2);
+    place(_agyTitle,14,0); setText(_agyTitle,"GEMINI",0xE9EDF2);
+    _agyGroupButton=lv_button_create(_agyBody); panel(_agyGroupButton,14,0,62,39,0x142634);
+    _agyGroupLabel=label(_agyGroupButton,0,8,62,"3P",&lv_font_montserrat_16);
+    lv_obj_set_style_text_align(_agyGroupLabel,LV_TEXT_ALIGN_CENTER,0);
+    lv_obj_remove_flag(_agyGroupLabel,LV_OBJ_FLAG_CLICKABLE);
+    _providerHits[2]={this,2}; lv_obj_add_flag(_agyGroupButton,LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_event_cb(_agyGroupButton,quotaProviderEvent,LV_EVENT_CLICKED,&_providerHits[2]);
+    hidden(_agyGroupButton,true);
+    for (size_t i=0;i<2;++i) {
+        auto* card=lv_obj_create(_agyBody); panel(card,0,mosaico_provider::awakeCardY(i),440,128,0x091116);
+        lv_obj_set_style_border_width(card,1,0); lv_obj_set_style_border_color(card,lv_color_hex(0x202B33),0);
+        lv_obj_add_flag(card,LV_OBJ_FLAG_EVENT_BUBBLE);
+        auto* window=createText(card,46,28,4,Blue); place(window,20,12); setText(window,i==0?"5H":"7D",Blue);
+        auto& row=_agyRows[i];
+        row.quota=createText(card,203,49,5); place(row.quota,217,8);
+        row.meter=createMeter(card,398,24,3); place(row.meter,20,61);
+        row.reset=createText(card,203,30,4,Cyan); place(row.reset,217,92);
+        row.hourglass=createIcon(card,Icon::Hourglass,25,Cyan); place(row.hourglass,205,95);
+    }
+    for (size_t i=0;i<2;++i) {
+        const int w=i==0?68:59;
+        _providerButtons[i]=lv_button_create(_quotaPage); panel(_providerButtons[i],i==0?310:379,0,w,39);
+        lv_obj_set_style_border_width(_providerButtons[i],1,0);
+        _providerLabels[i]=label(_providerButtons[i],0,10,w-2,i==0?"CODEX":"AGY",&lv_font_montserrat_14);
+        lv_obj_set_style_text_align(_providerLabels[i],LV_TEXT_ALIGN_CENTER,0);
+        lv_obj_remove_flag(_providerLabels[i],LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(_providerButtons[i],LV_OBJ_FLAG_EVENT_BUBBLE);
+        _providerHits[i]={this,i}; lv_obj_add_event_cb(_providerButtons[i],quotaProviderEvent,LV_EVENT_CLICKED,&_providerHits[i]);
+    }
+    showQuotaProvider();
+}
+void CodexMicroView::showQuotaProvider() {
+    hidden(_codexBody,_showAgy); hidden(_agyBody,!_showAgy);
+    if (_showAgy) _wakeReelGate.cancel();
+    for (size_t i=0;i<2;++i) {
+        const bool selected=(i==1)==_showAgy;
+        lv_obj_set_style_bg_color(_providerButtons[i],lv_color_hex(selected?0x142634:0x080D11),0);
+        lv_obj_set_style_border_color(_providerButtons[i],lv_color_hex(selected?0x446B87:0x22303B),0);
+        lv_obj_set_style_text_color(_providerLabels[i],lv_color_hex(selected?0x9AD5FF:0x85929E),0);
+    }
+}
+void CodexMicroView::quotaProviderEvent(lv_event_t* event) {
+    auto* hit=static_cast<Hit*>(lv_event_get_user_data(event));
+    if (!hit || !hit->owner || hit->index>2) return;
+    auto* self=hit->owner;
+    if (!self->ready() || self->_page!=Page::Command || self->_locked || self->_suppressed ||
+        self->_settingsOpen || self->_settingsAnimating || self->_slideTo || self->_swipeConsumed ||
+        self->_rotationFault || self->_rotationPhase!=RotationPhase::Idle || self->otaBusy()) return;
+    if (hit->index==2) {
+        if (!self->_showAgy || !mosaico_provider::thirdParty(self->_quota->agy,self->providerEpoch())) return;
+        self->_agyGroup^=1;
+    } else {
+        const bool agy=hit->index==1;
+        if (self->_showAgy==agy) return;
+        self->stopAnimations();
+        self->_showAgy=agy;
+        self->showQuotaProvider();
+    }
+    self->_activity=lv_tick_get();
+    self->refreshQuota(GetHAL().millis());
+}
+void CodexMicroView::initLockProviders() {
+    using namespace mosaico_provider;
+    // FOLLOW / AGY replaces only the upper provider area of the old screen;
+    // the legacy clock and bottom battery/session objects keep their positions.
+    _lockFollowAgy=lv_obj_create(_lockPanel); panel(_lockFollowAgy,0,128,480,205,0);
+    lv_obj_set_style_radius(_lockFollowAgy,0,0);
+    _lockFollowAgyTitle=createText(_lockFollowAgy,360,38,5,Blue); place(_lockFollowAgyTitle,60,9);
+    setText(_lockFollowAgyTitle,"AGY",Blue);
+    auto* line=lv_obj_create(_lockFollowAgy); panel(line,239,67,1,113,0x29353D);
+    for (unsigned i=0;i<2;++i) {
+        const int x=i==0?22:250;
+        auto* tag=createText(_lockFollowAgy,208,32,4,ProviderWindow);
+        place(tag,x,65); setText(tag,i==0?"5H":"7D",ProviderWindow);
+        auto& row=_followAgyRows[i];
+        row.quota=createText(_lockFollowAgy,208,50,6); place(row.quota,x,99);
+        row.reset=createText(_lockFollowAgy,160,40,4,Cyan); place(row.reset,x+48,153);
+        row.hourglass=createIcon(_lockFollowAgy,Icon::Hourglass,22,Cyan);
+        place(row.hourglass,x+18,162);
+    }
+
+    _lockDual=lv_obj_create(_lockPanel); panel(_lockDual,0,0,480,480,0);
+    lv_obj_set_style_radius(_lockDual,0,0);
+    _lockDualClock=createText(_lockDual,dualClock.w,dualClock.h,12,Orange);
+    place(_lockDualClock,dualClock.x,dualClock.y); setText(_lockDualClock,"--:--",Orange);
+    _lockDualBattery=createIcon(_lockDual,Icon::BatteryCompact,dualBattery.w,ProviderUnknown);
+    place(_lockDualBattery,dualBattery.x,dualBattery.y);
+    setIcon(_lockDualBattery,Icon::BatteryCompact,ProviderUnknown,0,false);
+    _lockDualBolt=createIcon(_lockDual,Icon::Bolt,dualBolt.w,Gold); place(_lockDualBolt,dualBolt.x,dualBolt.y);
+    hidden(_lockDualBolt,true);
+    auto* codex=createText(_lockDual,120,31,4,0xE9EDF2); place(codex,42,157); setText(codex,"CODEX",0xE9EDF2);
+    auto* hourglass=createIcon(_lockDual,Icon::Hourglass,28,Cyan); place(hourglass,410,158);
+    line=lv_obj_create(_lockDual); panel(line,42,262,396,1,0x29353D);
+    auto* antigravity=createText(_lockDual,72,31,4,Blue); place(antigravity,42,281); setText(antigravity,"AGY",Blue);
+    for (unsigned i=0;i<3;++i) {
+        const int y=dualRowY(i);
+        auto* tag=createText(_lockDual,45,48,4,ProviderWindow);
+        place(tag,42,y); setText(tag,i==1?"5H":"7D",ProviderWindow);
+        auto& row=_dualRows[i];
+        row.quota=createText(_lockDual,161,48,5); place(row.quota,126,y);
+        row.reset=createText(_lockDual,135,48,4,Cyan); place(row.reset,303,y);
+    }
+    showLockProvider();
+}
+void CodexMicroView::showLockProvider() {
+    const bool follow=_displaySettings.effectiveConfig.lockViewFollow;
+    hidden(_lockDual,!_locked || follow);
+    hidden(_lockFollowAgy,!_locked || !follow || !_lockedAgy);
+}
+uint64_t CodexMicroView::providerEpoch() const {
+    const auto clock=MosaicoClock::snapshot();
+    if (clock.valid && clock.epoch>0) return static_cast<uint64_t>(clock.epoch);
+    const uint64_t now=static_cast<uint64_t>(esp_timer_get_time());
+    if (!_quota->serverEpoch || !_quota->serverReceivedAtUs || now<_quota->serverReceivedAtUs) return 0;
+    return static_cast<uint64_t>(_quota->serverEpoch)+(now-_quota->serverReceivedAtUs)/1000000;
+}
+void CodexMicroView::refreshProviderQuota(uint64_t codexEpoch,bool codexKnown) {
+    const auto& agy=_quota->agy;
+    const uint64_t epoch=providerEpoch();
+    _agyKnownMask=static_cast<uint8_t>((mosaico_provider::agy(agy,0,0,epoch).known?1U:0U) |
+                                      (mosaico_provider::agy(agy,0,1,epoch).known?2U:0U));
+    if (!_locked && _showAgy) {
+        const bool multiple=mosaico_provider::thirdParty(agy,epoch);
+        if (!multiple) _agyGroup=0;
+        hidden(_agyGroupButton,!multiple);
+        if (multiple) lv_label_set_text(_agyGroupLabel,_agyGroup==0?"3P":"GEM");
+        setText(_agyTitle,_agyGroup==0?"GEMINI":"3P",0xE9EDF2);
+        for (size_t i=0;i<2;++i) {
+            const auto reading=mosaico_provider::agy(agy,_agyGroup,i,epoch);
+            auto& row=_agyRows[i];
+            const auto color=reading.known?quotaLevelColor(reading.bp,reading.stale):ProviderUnknown;
+            char pct[12], timer[24]; providerPercentage(reading,2,pct); compactTimer(reading,epoch,timer);
+            rightText(row.quota,419,8,203,5,pct,color);
+            setMeter(row.meter,reading.bp,reading.known,color);
+            const auto timerColor=reading.known?(reading.stale?dimCachedColor(Cyan):Cyan):ProviderUnknown;
+            rightText(row.reset,419,92,160,4,timer,timerColor);
+            const int width=static_cast<int>(std::strlen(timer))*24-4;
+            place(row.hourglass,419-std::min(160,width)-34,95);
+            setIcon(row.hourglass,Icon::Hourglass,timerColor);
+        }
+    }
+    if (!_locked) return;
+    showLockProvider();
+    if (!_displaySettings.effectiveConfig.lockViewFollow) {
+        mosaico_provider::Reading weekly{};
+        for (size_t i=0;codexKnown && i<_quota->bucketCount;++i) {
+            const auto& bucket=_quota->buckets[i];
+            if (!mosaico_credit::isCodex(bucket.id)) continue;
+            for (const auto& w:bucket.windows)
+                if (w.durationMinutes==10080) weekly=mosaico_provider::present(w,codexEpoch,_quota->stale);
+            break;
+        }
+        for (size_t i=0;i<3;++i) {
+            const auto reading=i==0?weekly:mosaico_provider::agy(agy,0,i-1,epoch);
+            const int y=mosaico_provider::dualRowY(i);
+            char pct[12],timer[24]; providerPercentage(reading,i==0?0:1,pct);
+            compactTimer(reading,i==0?codexEpoch:epoch,timer);
+            auto& row=_dualRows[i];
+            rightText(row.quota,287,y,161,5,pct,reading.known?quotaLevelColor(reading.bp,reading.stale):ProviderUnknown);
+            rightText(row.reset,438,y,135,4,timer,reading.known?(reading.stale?dimCachedColor(Cyan):Cyan):ProviderUnknown);
+        }
+    } else if (_lockedAgy) {
+        setText(_lockFollowAgyTitle,_lockedAgyGroup==0?"AGY":"3P",Blue);
+        for (size_t i=0;i<2;++i) {
+            const auto reading=mosaico_provider::agy(agy,_lockedAgyGroup,i,epoch);
+            char pct[12],timer[24]; providerPercentage(reading,1,pct); compactTimer(reading,epoch,timer);
+            auto& row=_followAgyRows[i];
+            setText(row.quota,pct,reading.known?quotaLevelColor(reading.bp,reading.stale):ProviderUnknown);
+            const auto timerColor=reading.known?(reading.stale?dimCachedColor(Cyan):Cyan):ProviderUnknown;
+            const int width=std::min(160,static_cast<int>(std::strlen(timer))*24-4);
+            const int x=(i==0?22:250)+(208-28-width)/2;
+            place(row.hourglass,x,162); setIcon(row.hourglass,Icon::Hourglass,timerColor);
+            place(row.reset,x+28,153); lv_obj_set_width(row.reset,width); setText(row.reset,timer,timerColor);
+        }
+    }
+}
+
 // Settings reuse LVGL's input/render loop; callbacks only enqueue RAM changes.
 void CodexMicroView::initSettings() {
     _settingsPage = lv_obj_create(_root); panel(_settingsPage, 20, 64, 440, 402, 0x080B10);
@@ -356,10 +579,10 @@ void CodexMicroView::initSettings() {
         _settingsDetails[i] = lv_obj_create(_settingsPage); panel(_settingsDetails[i], 0, 56, 440, 346, 0x080B10);
         lv_obj_add_flag(_settingsDetails[i], static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_HIDDEN | LV_OBJ_FLAG_EVENT_BUBBLE));
     }
-    const char* names[] = {"CHG SEC", "BAT SEC", "CHG %", "BAT %", "LOCK %", "SHIFT", "WIFI MIN", "BT MIN", "SMART BANK"};
-    for (size_t row = 0; row < 9; ++row) {
-        const size_t group = row == 8 ? 0 : row < 2 ? 0 : row < 5 ? 1 : row == 5 ? 2 : 3;
-        const size_t slot = row == 8 ? 2 : row < 2 ? row : row < 5 ? row - 2 : row == 5 ? 0 : row - 6;
+    const char* names[] = {"CHG SEC", "BAT SEC", "CHG %", "BAT %", "LOCK %", "SHIFT", "WIFI MIN", "BT MIN", "SMART BANK", "LOCK VIEW"};
+    for (size_t row = 0; row < _settingsRows.size(); ++row) {
+        const size_t group = row >= 8 ? 0 : row < 2 ? 0 : row < 5 ? 1 : row == 5 ? 2 : 3;
+        const size_t slot = row >= 8 ? row-6 : row < 2 ? row : row < 5 ? row - 2 : row == 5 ? 0 : row - 6;
         const int y = 0;
         _settingsRows[row] = lv_obj_create(_settingsDetails[group]);
         panel(_settingsRows[row], 0, 8 + static_cast<int>(slot) * 62, 440, 54, 0x080B10);
@@ -369,7 +592,9 @@ void CodexMicroView::initSettings() {
         lv_obj_set_height(_settingsValues[row], 28); lv_obj_set_style_text_align(_settingsValues[row], LV_TEXT_ALIGN_CENTER, 0);
         for (size_t side = 0; side < 2; ++side) {
             auto* button = lv_button_create(parent); panel(button, 292 + static_cast<int>(side) * 72, y, 64, 54);
-            auto* text = label(button, 2, 11, 60, (row == 5 || row == 8) ? (side ? "ON" : "OFF") : (side ? "+" : "-"), &lv_font_montserrat_20);
+            const char* choice=row==9 ? (side?"FOLLOW":"DUAL") :
+                (row==5 || row==8) ? (side?"ON":"OFF") : (side?"+":"-");
+            auto* text = label(button,2,row==9?17:11,60,choice,row==9?&lv_font_montserrat_14:&lv_font_montserrat_20);
             lv_obj_set_style_text_align(text, LV_TEXT_ALIGN_CENTER, 0); lv_obj_set_style_text_color(text, lv_color_hex(Cyan), 0);
             lv_obj_remove_flag(text, LV_OBJ_FLAG_CLICKABLE);
             auto& hit = _settingsHits[row * 2 + side]; hit = {this, row * 2 + side};
@@ -836,6 +1061,7 @@ void CodexMicroView::renderSettings() {
     }
     lv_label_set_text(_settingsValues[5], c.burnIn ? "ON" : "OFF");
     lv_label_set_text(_settingsValues[8], c.smartKeepalive ? "ON" : "OFF");
+    lv_label_set_text(_settingsValues[9], c.lockViewFollow ? "FOLLOW" : "DUAL");
     for (size_t row = 6; row < 8; ++row) {
         char text[8]; std::snprintf(text, sizeof(text), "%u", row == 6 ? c.lockWifiMinutes : c.lockBleMinutes);
         lv_label_set_text(_settingsValues[row], text);
@@ -854,7 +1080,7 @@ void CodexMicroView::settingsEvent(lv_event_t* event) {
     auto config = self->_displaySettings.effectiveConfig;
     const size_t row = hit->index / 2;
     const bool up = hit->index % 2;
-    if (row >= 9) return;
+    if (row >= 10) return;
     if (row < 2) {
         static constexpr uint32_t charge[] = {15, 30, 60, 120, 300, 600, 0};
         static constexpr uint32_t battery[] = {15, 30, 45, 60};
@@ -870,6 +1096,7 @@ void CodexMicroView::settingsEvent(lv_event_t* event) {
         value = static_cast<uint8_t>(std::clamp(next, low, 100));
     } else if (row == 5) config.burnIn = up;
     else if (row == 8) config.smartKeepalive = up;
+    else if (row == 9) config.lockViewFollow = up;
     else {
         static constexpr uint8_t minutes[] = {1, 2, 5, 10, 15, 30, 60};
         auto& value = row == 6 ? config.lockWifiMinutes : config.lockBleMinutes;
@@ -877,9 +1104,10 @@ void CodexMicroView::settingsEvent(lv_event_t* event) {
         value = minutes[(index + (up ? 1 : 6)) % 7];
     }
     static constexpr const char* fields[] = {"charge_timeout", "battery_timeout", "charge_brightness", "battery_brightness",
-        "lock_brightness", "burn_in", "lock_wifi_minutes", "lock_ble_minutes", "smart_keepalive"};
+        "lock_brightness", "burn_in", "lock_wifi_minutes", "lock_ble_minutes", "smart_keepalive", "lock_view_follow"};
     const uint32_t values[] = {config.chargeTimeoutSeconds, config.batteryTimeoutSeconds, config.chargeBrightness,
-        config.batteryBrightness, config.lockBrightness, config.burnIn, config.lockWifiMinutes, config.lockBleMinutes, config.smartKeepalive};
+        config.batteryBrightness, config.lockBrightness, config.burnIn, config.lockWifiMinutes, config.lockBleMinutes,
+        config.smartKeepalive, config.lockViewFollow};
     // Persist the selected visible field only; unrelated lease fields stay RAM-only.
     self->_settingsRequestFailed = !MosaicoDisplay::requestPersistentField(fields[row], values[row]);
     self->_activity = lv_tick_get();
@@ -1453,6 +1681,11 @@ void CodexMicroView::refreshBattery(uint32_t now) {
     const bool critical = GetHAL().gaugeBootReloadInfo().status == Hal::GaugeBootReloadStatus::Critical;
     _externalPowerReady = MosaicoOta::manualInstallPowerSafe(telemetry, tud_mounted(), critical);
     if (!_locked) renderOtaAction();
+    if (_locked) {
+        const auto compactColor=display.valid ? levelColor(static_cast<uint16_t>(display.reportedSoc)*100) : ProviderUnknown;
+        setIcon(_lockDualBattery,Icon::BatteryCompact,compactColor,display.reportedSoc,display.valid);
+        hidden(_lockDualBolt,!_chargeSupply.external);
+    }
     // A busy bus/diagnostic read must not erase the last readable value.
     if (!display.valid && _batterySeen && _batteryValid) {
         lv_obj_set_style_text_color(_locked ? _lockBattery : _battery, lv_color_hex(Gray), 0);
@@ -1503,6 +1736,7 @@ void CodexMicroView::refreshClock(uint32_t tick, bool force) {
     } else _clockMinute = -1;
     setText(_footer, clock, Purple);
     setText(_lockClock, clock, Orange);
+    setText(_lockDualClock, clock, Orange);
     setIcon(_clockIcon, Icon::Clock, Purple);
     setText(_clockDate, date, Purple);
     if (_clockMinute >= 0 && _page == Page::Command && !_quota->truncated) lv_obj_remove_flag(_clockDate, LV_OBJ_FLAG_HIDDEN);
@@ -1619,6 +1853,7 @@ void CodexMicroView::stopAnimations() {
     for (auto* obj : {_otaStageIcon, _otaMeter, _otaArrow, _otaChips[0], _otaChips[1]}) setMotion(obj, 0, false);
     setMotion(_batteryIcon, 0, false);
     for (auto* icon : _resetIcons) setMotion(icon, 0, false);
+    for (const auto& row:_agyRows) setMotion(row.meter,0,false);
     for (size_t i = 0; i < _cards.size(); ++i) {
         setMotion(_creditIcons[i], 0, false);
         for (size_t j = 0; j < 2; ++j) { setMotion(_windowBars[i][j], 0, false); setMotion(_resetBars[i][j], 0, false); }
@@ -1626,7 +1861,7 @@ void CodexMicroView::stopAnimations() {
 }
 void CodexMicroView::updateAnimations(uint32_t tick) {
     const bool eligible = !(_locked || _suppressed || _slideTo || _rotationFault || _rotationPhase != RotationPhase::Idle);
-    const bool quotaVisible = eligible && _page == Page::Command &&
+    const bool quotaVisible = eligible && _page == Page::Command && !_showAgy &&
         !mosaico_view_update::quotaBodyCovered(_settingsOpen, _settingsAnimating);
     if (!quotaVisible) _wakeReelGate.cancel();
     if (!quotaVisible || _quotaAge.secondsAt(GetHAL().millis()) > 130)
@@ -1664,16 +1899,16 @@ void CodexMicroView::updateAnimations(uint32_t tick) {
     setMotion(_batteryIcon, phase, _batteryValid && _batteryCharging);
     const uint32_t now = GetHAL().millis();
     const uint64_t age = _quotaAge.secondsAt(now);
-    const bool quotaActive = _page == Page::Command && _quotaRevision != UINT32_MAX && _quota->available && !_quota->stale && age <= 130 && GetNetworkQuota().connected();
+    const bool quotaActive = _page == Page::Command && !_showAgy && _quotaRevision != UINT32_MAX && _quota->available && !_quota->stale && age <= 130 && GetNetworkQuota().connected();
     for (size_t i = 0; i < _resetIcons.size(); ++i) {
         const bool active = quotaActive && _quota->resetCreditsKnown && _quota->resetCredits && !lv_obj_has_flag(_resetIcons[i], LV_OBJ_FLAG_HIDDEN);
         setMotion(_resetIcons[i], phase, active);
     }
     const bool quotaBodyActive = quotaActive && !mosaico_view_update::quotaBodyCovered(_settingsOpen, _settingsAnimating);
-    const int scrollY = lv_obj_get_scroll_y(_quotaPage);
+    const int scrollY = lv_obj_get_scroll_y(_codexBody);
     const int viewportHeight = lv_obj_get_height(_quotaPage);
     const uint64_t epoch = static_cast<uint64_t>(_quota->capturedEpoch) + age;
-    const bool apiVisible = _page == Page::Command && !_settingsOpen && !_settingsAnimating &&
+    const bool apiVisible = _page == Page::Command && !_showAgy && !_settingsOpen && !_settingsAnimating &&
         !lv_obj_has_flag(_apiCreditFooter, LV_OBJ_FLAG_HIDDEN);
     bool rotateApi = false;
     if (apiVisible && _apiCreditRenderedFresh) {
@@ -1711,6 +1946,16 @@ void CodexMicroView::updateAnimations(uint32_t tick) {
             setMotion(_resetBars[i][j], meterPhase, visible && top + 222 < viewportHeight && top + 246 > 0 && knownTime);
         }
     }
+    const bool agyActive=_showAgy && _page==Page::Command &&
+        !mosaico_view_update::quotaBodyCovered(_settingsOpen,_settingsAnimating) &&
+        _quota->agy.state==AgyQuotaState::Observed;
+    if (agyActive) {
+        const uint64_t nowEpoch=providerEpoch();
+        for (size_t i=0;i<2;++i) {
+            const auto reading=mosaico_provider::agy(_quota->agy,_agyGroup,i,nowEpoch);
+            setMotion(_agyRows[i].meter,meterPhase,reading.known && reading.bp>0);
+        }
+    } else for (const auto& row:_agyRows) setMotion(row.meter,0,false);
 }
 void CodexMicroView::refreshQuota(uint32_t now) {
     const bool previousFresh = _quotaRevision != UINT32_MAX && _quotaAge.secondsAt(now) <= 130;
@@ -1727,7 +1972,7 @@ void CodexMicroView::refreshQuota(uint32_t now) {
     setIcon(_wifiIcon, online ? Icon::Wifi : Icon::WifiOff, online ? Blue : Orange);
     const unsigned cards = _quota->resetCreditsKnown ? std::min<unsigned>(3, _quota->resetCredits) : 1;
     for (size_t i = 0; i < _resetIcons.size(); ++i) {
-        if (i < std::max(1U, cards)) { lv_obj_remove_flag(_resetIcons[i], LV_OBJ_FLAG_HIDDEN); setIcon(_resetIcons[i], Icon::ResetCard, _quota->resetCreditsKnown && _quota->resetCredits ? ResetPurple : Gray); }
+        if (!_showAgy && i < std::max(1U, cards)) { lv_obj_remove_flag(_resetIcons[i], LV_OBJ_FLAG_HIDDEN); setIcon(_resetIcons[i], Icon::ResetCard, _quota->resetCreditsKnown && _quota->resetCredits ? ResetPurple : Gray); }
         else lv_obj_add_flag(_resetIcons[i], LV_OBJ_FLAG_HIDDEN);
     }
     if (!_quota->resetCreditsKnown) std::snprintf(buf, sizeof(buf), "?");
@@ -1735,10 +1980,11 @@ void CodexMicroView::refreshQuota(uint32_t now) {
     else if (_quota->resetCredits > 3) std::snprintf(buf, sizeof(buf), "+%u", _quota->resetCredits - 3);
     else buf[0] = 0;
     lv_label_set_text(_resetCount, buf);
+    hidden(_resetCount,_showAgy);
     if (displayKnown) lv_obj_add_flag(_quotaStatus, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_remove_flag(_quotaStatus, LV_OBJ_FLAG_HIDDEN);
-    if (displayKnown && _quota->bucketCount > 1) lv_obj_add_flag(_quotaPage, LV_OBJ_FLAG_SCROLLABLE);
-    else { lv_obj_remove_flag(_quotaPage, LV_OBJ_FLAG_SCROLLABLE); lv_obj_scroll_to_y(_quotaPage, 0, LV_ANIM_OFF); }
+    if (displayKnown && _quota->bucketCount > 1) lv_obj_add_flag(_codexBody, LV_OBJ_FLAG_SCROLLABLE);
+    else { lv_obj_remove_flag(_codexBody, LV_OBJ_FLAG_SCROLLABLE); lv_obj_scroll_to_y(_codexBody, 0, LV_ANIM_OFF); }
     const uint64_t age = _quotaAge.secondsAt(now);
     const uint64_t epoch = static_cast<uint64_t>(_quota->capturedEpoch) + age;
     const bool fresh = displayKnown && !_quota->stale;
@@ -1758,7 +2004,7 @@ void CodexMicroView::refreshQuota(uint32_t now) {
     // refresh sleeps. Never activate from an unseen stale revision.
     const bool canShowCreditMode = age <= 600 && _creditModeConfirmed &&
                                    _creditModeRevision == _quotaRevision;
-    const bool awakeQuota = !_locked && !_suppressed && !_slideTo && !_rotationFault &&
+    const bool awakeQuota = !_showAgy && !_locked && !_suppressed && !_slideTo && !_rotationFault &&
         _rotationPhase == RotationPhase::Idle && _page == Page::Command &&
         !mosaico_view_update::quotaBodyCovered(_settingsOpen, _settingsAnimating);
     if (!awakeQuota) _wakeReelGate.cancel();
@@ -1862,7 +2108,7 @@ void CodexMicroView::refreshQuota(uint32_t now) {
                 percent(w.remainingBasisPoints, buf, sizeof(buf));
                 shown = buf;
             }
-            const int top = lv_obj_get_y(_cards[i]) - lv_obj_get_scroll_y(_quotaPage) + 48;
+            const int top = lv_obj_get_y(_cards[i]) - lv_obj_get_scroll_y(_codexBody) + 48;
             const bool visible = awakeQuota && top < lv_obj_get_height(_quotaPage) &&
                 top + (takeoverWindow ? 70 : 56) > 0;
             const auto& other = bucket.windows[1 - j];
@@ -1943,7 +2189,7 @@ void CodexMicroView::refreshQuota(uint32_t now) {
     if (awakeQuota && fresh) _lastVisibleQuota = mosaico_quota_wake::visibleReference(_lastVisibleQuota, nextVisible);
     _creditReading = mosaico_credit::animationReference(_creditReading, nextCreditReading);
     refreshClock(lv_tick_get());
-    if (_quota->truncated && _page == Page::Command) {
+    if (!_showAgy && _quota->truncated && _page == Page::Command) {
         std::snprintf(buf, sizeof(buf), "%u/%lu", _quota->bucketCount,
                       static_cast<unsigned long>(_quota->totalBuckets));
         lv_label_set_text(_bucketCount, buf);
@@ -1981,13 +2227,13 @@ void CodexMicroView::refreshQuota(uint32_t now) {
         const auto layout = mosaico_dot::detail::textLayout(336, 90, count, 10);
         const int width = std::max((count * 6 - 1) * layout.pitch, 15);
         const int left = (480 - (42 + 12 + width)) / 2;
-        place(_lockCreditCoin, left, 172); setIcon(_lockCreditCoin, Icon::Coin, gold);
+        place(_lockCreditCoin, left, 186); setIcon(_lockCreditCoin, Icon::Coin, gold);
         lv_obj_remove_flag(_lockCreditCoin, LV_OBJ_FLAG_HIDDEN);
-        place(_lockQuota, left + 54, 148); lv_obj_set_width(_lockQuota, width); setTextPitch(_lockQuota, std::max(2, layout.pitch));
+        place(_lockQuota, left + 54, 162); lv_obj_set_width(_lockQuota, width); setTextPitch(_lockQuota, std::max(2, layout.pitch));
         setText(_lockQuota, shown, gold);
     } else {
         lv_obj_add_flag(_lockCreditCoin, LV_OBJ_FLAG_HIDDEN);
-        place(_lockQuota, 40, 148); lv_obj_set_width(_lockQuota, 400); setTextPitch(_lockQuota, 12);
+        place(_lockQuota, 40, 162); lv_obj_set_width(_lockQuota, 400); setTextPitch(_lockQuota, 12);
         setText(_lockQuota, lockText, lockKnown ? quotaLevelColor(lockBp, _quota->stale) : Gray);
     }
     char lockReset[64] = "--", leftReset[32]{}, rightReset[32]{};
@@ -2003,11 +2249,12 @@ void CodexMicroView::refreshQuota(uint32_t now) {
     const int columns = std::max(1, glyphs * 6 - 1);
     const int textWidth = columns * std::max(1, std::min(6, 360 / columns));
     const int rowLeft = (480 - (28 + 12 + textWidth)) / 2;
-    place(_lockResetIcon, rowLeft, 262); place(_lockResetTime, rowLeft + 40, 252);
+    place(_lockResetIcon, rowLeft, 272); place(_lockResetTime, rowLeft + 40, 262);
     lv_obj_set_width(_lockResetTime, textWidth);
     const bool lockResetKnown = leftTime.known || rightTime.known;
     const uint32_t timeColor = lockResetKnown ? (_quota->stale ? dimCachedColor(Cyan) : Cyan) : Gray;
     setIcon(_lockResetIcon, Icon::Hourglass, timeColor); setText(_lockResetTime, lockReset, timeColor);
+    refreshProviderQuota(epoch,displayKnown);
     // Latch only after both dashboard and lock widgets have consumed the cache.
     _firstQuotaLockGate.quotaRendered(lockKnown);
 }
@@ -2300,7 +2547,7 @@ void CodexMicroView::wakeDisplay() {
     clearStandbyDim();
     if (_rotationFault) return;
     if (!ready()) return;
-    const bool quotaWake = _locked && !_suppressed && _page == Page::Command && !_otaPending;
+    const bool quotaWake = _locked && !_suppressed && !_showAgy && _page == Page::Command && !_otaPending;
     const uint64_t wakeUs = static_cast<uint64_t>(esp_timer_get_time());
     _wakeReelGate.cancel();
     if (quotaWake) {
@@ -2330,6 +2577,7 @@ void CodexMicroView::lockDisplay() {
     closeSettings(false);
     cancelPageSlide(); _trendTouch.cancel(); _touchTracking = false; _swipeConsumed = true;
     stopAnimations();
+    _lockedAgy=_showAgy; _lockedAgyGroup=_agyGroup;
     _locked = true; GetNetworkQuota().setLocked(true);
     refreshSessionsLease();
     GetHAL().setTouchIdlePolling(true);
@@ -2356,7 +2604,7 @@ void CodexMicroView::update(const CodexMicroState& state) {
     refreshOta(tick);
     refreshSessionsLease();
     refreshSessions(state);
-    bool interacting = lv_obj_is_scrolling(_quotaPage), touching = false;
+    bool interacting = lv_obj_is_scrolling(_codexBody), touching = false;
     for (auto* input = lv_indev_get_next(nullptr); input; input = lv_indev_get_next(input))
         touching = touching || lv_indev_get_state(input) == LV_INDEV_STATE_PRESSED;
     interacting = interacting || touching || _slideTo || _settingsAnimating || _rotationPhase != RotationPhase::Idle;

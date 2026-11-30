@@ -47,6 +47,9 @@ class SettingsUiTests(unittest.TestCase):
         self.assertIn('"SMART BANK"',CPP)
         self.assertIn('lv_label_set_text(_settingsValues[8], c.smartKeepalive ? "ON" : "OFF")',CPP)
         self.assertIn('else if (row == 8) config.smartKeepalive = up;',CPP)
+        self.assertIn('"LOCK VIEW"',CPP)
+        self.assertIn('lv_label_set_text(_settingsValues[9], c.lockViewFollow ? "FOLLOW" : "DUAL")',CPP)
+        self.assertIn('else if (row == 9) config.lockViewFollow = up;',CPP)
         callback=CPP.split('void CodexMicroView::settingsEvent(',1)[1].split('\n}',1)[0]
         for forbidden in ('nvs_', 'setBackLightBrightness', 'service()', 'batteryTelemetry', 'lv_timer_create'):
             self.assertNotIn(forbidden,callback)
@@ -120,7 +123,7 @@ constexpr CodexMicroView::Hit* lv_event_get_user_data(CodexMicroView::Hit* e) { 
 '''+ '\n'.join(methods)+r'''
 constexpr bool controls() {
  CodexMicroView v;v.refreshDisplaySettings();
- for(int row=0;row<9;++row) {
+ for(int row=0;row<10;++row) {
   CodexMicroView::Hit h{&v,size_t(row*2+1)};
   for(int repeat=0;repeat<25;++repeat) {
    v.settingsEvent(&h);
@@ -130,7 +133,7 @@ constexpr bool controls() {
   }
   h.index=row*2;for(int repeat=0;repeat<25;++repeat)v.settingsEvent(&h);
  }
- if(v._displaySettings.effectiveConfig.smartKeepalive || v._displaySettings.effectiveConfig.burnIn || v._displaySettings.effectiveConfig.lockBrightness!=0)return false;
+ if(v._displaySettings.effectiveConfig.smartKeepalive || v._displaySettings.effectiveConfig.burnIn || v._displaySettings.effectiveConfig.lockViewFollow || v._displaySettings.effectiveConfig.lockBrightness!=0)return false;
  CodexMicroView::Hit h{&v,5};
  for(int guard=0;guard<7;++guard) {
   v._locked=guard==0;v._suppressed=guard==1;v._swipeConsumed=guard==2;

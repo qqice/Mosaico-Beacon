@@ -123,7 +123,11 @@ private:
     static void task(void* arg);
     void run();
     bool fetch();
-    bool requestJson(const char* path, char* body, size_t capacity, int& used);
+    bool requestJson(const char* path, char* body, size_t capacity, int& used, int* httpStatus = nullptr);
+#ifdef MOSAICO_BOARD
+    int64_t _quotaLegacyUntilUs = 0; // network owner only; never persisted
+    std::atomic<bool> _receivedCodexQuota{false};
+#endif
     bool fetchHistory();
 #ifdef MOSAICO_BOARD
 #if CONFIG_IDF_TARGET_ESP32S31
