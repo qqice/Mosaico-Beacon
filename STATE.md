@@ -55,4 +55,5 @@ IDF_PY_BUILD_JOBS=2 CMAKE_BUILD_PARALLEL_LEVEL=1 /usr/bin/time -p python3 "$IDF_
 - 拉取校验、构建均退出 0；构建耗时 124.47 秒。应用 `$base/build/Stopwatch-Mosaico.bin`（3,511,152 字节），SHA256 `1cc3d2842c79e9be2127d456dfcdbaa0f732c2ce28495a333173c81e4ff8e4c3`；S31、PSRAM-XIP、回滚配置、6 MiB 双槽及烧录产物已离线核验，见 `$base/build.log` 和 `$base/artifact-verification.txt`。
 - Mac 已发布签名候选 `0.13.96-macmini-89fff13`（R90）；HTTP 401/200、完整镜像及 R89→R90 差分重放均通过，R89 已备份。实机差分在 74% 因 TCP 重试超时中止，R90 尚未验收 VALID；不要使用整套 `flash_args`。
 - Mac 事发期间未观察到服务重启；OTA 仅监听 Tailnet，Mac 与设备处于不同 LAN 网段，客户端每个分块新建 TCP，经 DERP 时更易受链路波动影响。重试前优先恢复并验证 Tailnet 直连。
-- USB CDC：`python3 tools/mosaico_ota_update.py --port COM12`；maintenance 加 `--maintenance-sha <SHA256> --expected-version <版本> --log <新文件>`。旧供电参数仅兼容保留；UART 不给板供电，固件串口协议与供电门槛不变。
+- USB CDC：`python3 tools/mosaico_ota_update.py --port COM12`；maintenance 加 `--maintenance-sha <SHA256> --expected-version <版本>`，`--log <新文件>` 可选且独占写入。旧供电参数仅兼容保留；UART 不给板供电。
+- Wave 1 P0（`2f59e2e`、`80d2329`）：清理假 TTL、手动 OTA 死 API、文本夹具与死抓包装载器；保留验签、USB 会话及 Flash 检查、旧 `autoinstall` 读取。macmini IDF v6.1.1 S31 完整构建退出 0（121.88 秒，日志 `.artifacts/mosaico/wave1/build.log`）；102 项通过、1 项缺私有 CST92xx 参考而跳过。未签名、未发布或上板。
