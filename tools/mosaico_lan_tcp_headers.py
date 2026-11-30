@@ -1,21 +1,14 @@
-"""Target-only Npcap TCP base-header metadata; import is inert.
+"""Imported TCP header parsing, filter assembly, and numeric log whitelist.
 
-No packet bytes, IP/TCP options, descriptions, or error text are persisted.
-Per-handle classic BPF returns exactly L2 + IPv4 IHL + 20 bytes, not a
-full-packet expression filter. Numeric direction: 1 local TX, 2 local RX.
-Runtime is disabled (outcome 6) pending proven kernel-only installation. Header capture observes NIC wire traffic,
-not application send queues. Npcap RET truncation must work as documented;
-this module never falls back to capturing payload and stripping it.
+No capture runtime or payload output is provided by this module.
 """
 import argparse
 import ctypes as C
 from dataclasses import dataclass
 import ipaddress
 import json
-import os
 from pathlib import Path
 
-DLL_PATH = r"C:\Windows\System32\Npcap\wpcap.dll"
 MAX_SNAP = 102  # Two VLAN tags + maximum IPv4 header + fixed TCP header.
 PRIVATE = tuple(ipaddress.IPv4Network(n) for n in
                 ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
@@ -25,32 +18,6 @@ class Timeval(C.Structure):
     _fields_ = [("tv_sec", C.c_int32), ("tv_usec", C.c_int32)]
 
 
-class PcapHeader(C.Structure):
-    _fields_ = [("ts", Timeval), ("caplen", C.c_uint32), ("length", C.c_uint32)]
-
-
-class Sockaddr(C.Structure):
-    _fields_ = [("family", C.c_uint16), ("data", C.c_ubyte * 14)]
-
-
-class PcapAddr(C.Structure):
-    pass
-
-
-PcapAddr._fields_ = [("next", C.POINTER(PcapAddr)), ("addr", C.POINTER(Sockaddr)),
-                    ("netmask", C.POINTER(Sockaddr)), ("broadaddr", C.POINTER(Sockaddr)),
-                    ("dstaddr", C.POINTER(Sockaddr))]
-
-
-class PcapIf(C.Structure):
-    pass
-
-
-PcapIf._fields_ = [("next", C.POINTER(PcapIf)), ("name", C.c_char_p),
-                  ("description", C.c_char_p), ("addresses", C.POINTER(PcapAddr)),
-                  ("flags", C.c_uint32)]
-
-
 class BpfInsn(C.Structure):
     _fields_ = [("code", C.c_uint16), ("jt", C.c_uint8), ("jf", C.c_uint8),
                ("k", C.c_uint32)]
@@ -58,13 +25,6 @@ class BpfInsn(C.Structure):
 
 class BpfProgram(C.Structure):
     _fields_ = [("length", C.c_uint32), ("instructions", C.POINTER(BpfInsn))]
-
-
-class PcapStats(C.Structure):
-    # First three fields are portable. Reserve space for Npcap-specific tail
-    # fields; do not interpret or log ABI-dependent tail data.
-    _fields_ = [("recv", C.c_uint32), ("drop", C.c_uint32),
-               ("ifdrop", C.c_uint32), ("reserved", C.c_uint32 * 13)]
 
 
 # Standard classic-BPF codes used by this deliberately small assembler.
@@ -276,97 +236,3 @@ def emit(output, **values):
         raise ValueError("non-whitelisted metadata")
     output.write(json.dumps(values, separators=(",", ":")) + "\n")
     output.flush()
-
-
-def load_npcap():
-    if os.name != "nt" or C.sizeof(C.c_void_p) != 8:
-        raise OSError(0, "requires Windows x64")
-    # cdecl library; no service, driver, interface, registry or firewall changes.
-    dll = C.CDLL(DLL_PATH)
-    declarations = {
-        "pcap_findalldevs": ([C.POINTER(C.POINTER(PcapIf)), C.c_char_p], C.c_int),
-        "pcap_freealldevs": ([C.POINTER(PcapIf)], None),
-        "pcap_open_live": ([C.c_char_p, C.c_int, C.c_int, C.c_int, C.c_char_p], C.c_void_p),
-        "pcap_datalink": ([C.c_void_p], C.c_int),
-        "pcap_setfilter": ([C.c_void_p, C.POINTER(BpfProgram)], C.c_int),
-        "pcap_next_ex": ([C.c_void_p, C.POINTER(C.POINTER(PcapHeader)),
-                          C.POINTER(C.POINTER(C.c_ubyte))], C.c_int),
-        "pcap_stats": ([C.c_void_p, C.POINTER(PcapStats)], C.c_int),
-        "pcap_close": ([C.c_void_p], None),
-    }
-    for name, (arguments, result) in declarations.items():
-        function = getattr(dll, name)
-        function.argtypes = arguments
-        function.restype = result
-    return dll
-
-
-def find_device(dll, local):
-    devices = C.POINTER(PcapIf)()
-    error = C.create_string_buffer(256)
-    if dll.pcap_findalldevs(C.byref(devices), error) != 0:
-        raise OSError(0, "enumeration failed")
-    names = []
-    try:
-        device = devices
-        seen_devices = set()
-        while device:
-            identity = C.addressof(device.contents)
-            if identity in seen_devices or len(seen_devices) >= 50:
-                raise OSError(0, "enumeration limit")
-            seen_devices.add(identity)
-            address = device.contents.addresses
-            seen_addresses = set()
-            matched = False
-            while address:
-                identity = C.addressof(address.contents)
-                if identity in seen_addresses or len(seen_addresses) >= 50:
-                    raise OSError(0, "address enumeration limit")
-                seen_addresses.add(identity)
-                sockaddr = address.contents.addr
-                if sockaddr and sockaddr.contents.family == 2:
-                    # sockaddr_in's IPv4 bytes occupy offsets 4..7; no strings,
-                    # descriptions, other addresses, or hardware data logged.
-                    octets = bytes(sockaddr.contents.data[2:6])
-                    if str(ipaddress.IPv4Address(octets)) == local:
-                        matched = True
-                address = address.contents.next
-            if matched:
-                names.append(device.contents.name)
-            device = device.contents.next
-    finally:
-        dll.pcap_freealldevs(devices)
-    if len(names) != 1 or not names[0]:
-        raise OSError(0, "local IPv4 must identify exactly one device")
-    return names[0]
-
-
-def run_capture(config):
-    """Runtime is deliberately disabled, with no override or fallback.
-
-    libpcap 1.10.5 pcap_setfilter_npf can return success after PacketSetBpf
-    fails, silently choosing userland filtering. Thus its public success
-    result does not prove kernel truncation or pre-filter queue flushing.
-    Until a proven public kernel-only path is implemented, never load any
-    DLL, enumerate adapters, open a handle, or read a capture packet here.
-    """
-    private_ipv4(config.local)
-    private_ipv4(config.peer)
-    if config.local == config.peer or not 1024 <= config.port <= 65535 or not 1 <= config.ttl <= 120:
-        raise ValueError("invalid target or TTL")
-    with config.output.open("x", encoding="ascii", newline="\n") as output:
-        emit(output, start=1, host_pid=os.getpid(), local=int(ipaddress.IPv4Address(config.local)),
-             peer=int(ipaddress.IPv4Address(config.peer)), port=config.port, ttl=config.ttl,
-             elapsed_ms=0)
-        emit(output, summary=1, runtime_disabled=1, outcome=6, errno=0, packets=0,
-             payload_bytes=0, unknown_length_packets=0, rejected=0, stats_ok=0,
-             ps_recv=0, ps_drop=0, ps_ifdrop=0, drops_present=0, pcap_closed=0,
-             elapsed_ms=0)
-    return 6
-
-def main(argv=None):
-    return run_capture(parse_args(argv))
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

@@ -1,14 +1,11 @@
 import contextlib
 import ctypes as C
-import importlib
 import io
 import ipaddress
-import json
 from pathlib import Path
 import struct
 import tempfile
 import unittest
-from unittest import mock
 
 import mosaico_lan_tcp_headers as capture
 
@@ -125,14 +122,8 @@ class HeaderTests(unittest.TestCase):
 
     def test_windows_abi_sizes(self):
         self.assertEqual(C.sizeof(capture.Timeval), 8)
-        self.assertEqual(C.sizeof(capture.PcapHeader), 16)
-        self.assertEqual(capture.PcapHeader.caplen.offset, 8)
-        self.assertEqual(capture.PcapHeader.length.offset, 12)
         self.assertEqual(C.sizeof(capture.BpfInsn), 8)
-        self.assertEqual(C.sizeof(capture.Sockaddr), 16)
         if C.sizeof(C.c_void_p) == 8:
-            self.assertEqual(C.sizeof(capture.PcapIf), 40)
-            self.assertEqual(C.sizeof(capture.PcapAddr), 40)
             self.assertEqual(C.sizeof(capture.BpfProgram), 16)
             self.assertEqual(capture.BpfProgram.instructions.offset, 8)
 
@@ -224,66 +215,6 @@ class HeaderTests(unittest.TestCase):
         for values in ({"payload": 1}, {"errno": "error text"}, {"ready": True}):
             with self.assertRaises(ValueError):
                 capture.emit(io.StringIO(), **values)
-
-    def test_runtime_hard_guard_before_any_dll_load_open_read(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "disabled.jsonl"
-            config = capture.Config(LOCAL, PEER, PORT, 120, path)
-            with mock.patch.object(C, "CDLL") as dll_loader, \
-                    mock.patch.object(capture, "load_npcap") as loader, \
-                    mock.patch.object(capture, "find_device") as enumeration:
-                self.assertEqual(capture.run_capture(config), 6)
-                dll_loader.assert_not_called()
-                loader.assert_not_called()
-                enumeration.assert_not_called()
-            records = [json.loads(line) for line in path.read_text().splitlines()]
-            summary = records[-1]
-            self.assertEqual(summary["runtime_disabled"], 1)
-            self.assertEqual(summary["packets"], 0)
-            self.assertEqual(summary["pcap_closed"], 0)
-            self.assertEqual(summary["stats_ok"], 0)
-            self.assertFalse(any(row.get("ready") for row in records))
-            self.assertTrue(all(type(v) in (int, float) for row in records for v in row.values()))
-            for option in ("--force", "--override", "--unsafe"):
-                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                    capture.parse_args(self.argv(path) + [option])
-    def test_exact_device_selection_and_cycle_limit_free(self):
-        sockaddr = capture.Sockaddr()
-        sockaddr.family = 2
-        for index, octet in enumerate(ipaddress.IPv4Address(LOCAL).packed):
-            sockaddr.data[index + 2] = octet
-        address = capture.PcapAddr()
-        address.addr = C.pointer(sockaddr)
-        device = capture.PcapIf()
-        device.name = b"exact-private-device"
-        device.addresses = C.pointer(address)
-        dll = mock.Mock()
-
-        def enumerate_devices(pointer, error):
-            C.cast(pointer, C.POINTER(C.POINTER(capture.PcapIf)))[0] = C.pointer(device)
-            return 0
-
-        dll.pcap_findalldevs.side_effect = enumerate_devices
-        self.assertEqual(capture.find_device(dll, LOCAL), b"exact-private-device")
-        dll.pcap_freealldevs.assert_called_once()
-        with self.assertRaises(OSError):
-            capture.find_device(dll, PEER)
-        device.next = C.pointer(device)
-        with self.assertRaises(OSError):
-            capture.find_device(dll, LOCAL)
-        self.assertEqual(dll.pcap_freealldevs.call_count, 3)
-    def test_exclusive_output_import_inert(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "headers.jsonl"
-            path.write_text("preserved")
-            with mock.patch.object(capture, "load_npcap") as loader:
-                with self.assertRaises(FileExistsError):
-                    capture.run_capture(capture.Config(LOCAL, PEER, PORT, 1, path))
-                loader.assert_not_called()
-            self.assertEqual(path.read_text(), "preserved")
-        with mock.patch.object(C, "CDLL") as loader:
-            importlib.reload(capture)
-            loader.assert_not_called()
 
 
 if __name__ == "__main__":
