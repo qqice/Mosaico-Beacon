@@ -7,6 +7,12 @@ import re
 
 SOURCE_SHA256 = '51bdac6264b48c8215e768fdd46a2e7708d44257177455d44665bf1a857654e1'
 SOURCE_REL = Path('components/esp_driver_spi/src/gpspi/spi_master.c')
+RX_COPY_GUARDS = {
+    SOURCE_SHA256: 'trans_buf->buffer_to_rcv != orig_rx_buffer',  # v6.1
+    # v6.1.1 already adds the null guard; it still copies on abort without copy_rx.
+    'a1c65d5f9ac3338a146ff5c3cb191b2eab0986bc885acefe36a29e3dd62f9c59':
+        'trans_buf->buffer_to_rcv && trans_buf->buffer_to_rcv != orig_rx_buffer',
+}
 
 
 def once(source, old, new):
@@ -15,7 +21,7 @@ def once(source, old, new):
     return source.replace(old, new, 1)
 
 
-def patch_source(source):
+def patch_source(source, rx_guard=RX_COPY_GUARDS[SOURCE_SHA256]):
     # One definition, five calls. Fail closed even if a future SDK has new callers.
     if len(re.findall(r'\buninstall_priv_desc\s*\(', source)) != 6:
         raise ValueError('unexpected uninstall_priv_desc definition/call count')
@@ -23,7 +29,7 @@ def patch_source(source):
         'void uninstall_priv_desc(spi_trans_priv_t* trans_buf)',
         'void uninstall_priv_desc(spi_trans_priv_t* trans_buf, bool copy_rx)')
     source = once(source,
-        '    if (trans_buf->buffer_to_rcv != orig_rx_buffer) {\n'
+        f'    if ({rx_guard}) {{\n'
         '        memcpy(orig_rx_buffer, trans_buf->buffer_to_rcv, (trans_desc->rxlength + 7) / 8);',
         '    if (trans_buf->buffer_to_rcv != NULL && trans_buf->buffer_to_rcv != orig_rx_buffer) {\n'
         '        if (copy_rx) {\n'
@@ -53,9 +59,10 @@ def generate(idf, output):
     if destination.exists() and (os.path.samefile(destination, original) or destination.stat().st_nlink != 1):
         raise ValueError('unsafe output hardlink')
     raw = original.read_bytes()
-    if hashlib.sha256(raw).hexdigest() != SOURCE_SHA256:
+    digest = hashlib.sha256(raw).hexdigest()
+    if digest not in RX_COPY_GUARDS:
         raise ValueError('unverified spi_master.c SHA256')
-    patched = patch_source(raw.decode('utf-8').replace('\r\n', '\n'))
+    patched = patch_source(raw.decode('utf-8').replace('\r\n', '\n'), RX_COPY_GUARDS[digest])
     output.mkdir(parents=True, exist_ok=True)
     data = patched.encode('utf-8')
     if not destination.exists() or destination.read_bytes() != data:

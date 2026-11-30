@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -31,8 +33,7 @@ def apply_patch(repo: Path, patch: Path) -> None:
     """Apply a patch once and fail when it matches neither state."""
     # Dependencies may retain upstream CRLF while project patches use LF.
     # Ignore whitespace only while locating patch context; verify_repo_state()
-    # below still compares the normalized complete diff byte-for-byte, so this
-    # does not allow arbitrary source drift.
+    # checks the complete result against a separately patched index.
     apply_args = ("apply", "--ignore-space-change")
     if run_git(repo, *apply_args, "--check", str(patch), check=False, quiet=True).returncode == 0:
         run_git(repo, *apply_args, str(patch))
@@ -48,59 +49,30 @@ def apply_patch(repo: Path, patch: Path) -> None:
     raise RuntimeError(f"Patch does not match {repo}: {patch}")
 
 
-def worktree_status(repo: Path) -> str:
-    """Return all tracked and untracked dependency changes."""
-    result = subprocess.run(
-        [
-            "git",
-            "-C",
-            str(repo),
-            "status",
-            "--porcelain=v1",
-            "--untracked-files=all",
-        ],
-        check=True,
-        text=True,
-        capture_output=True,
-    )
-    return result.stdout.strip()
-
-
 def verify_repo_state(repo: Path, patch: Path | None) -> None:
-    """Reject dependency drift beyond the one declared project patch."""
-    if patch is None:
-        if changes := worktree_status(repo):
-            raise RuntimeError(f"Unexpected changes in {repo}:\n{changes}")
-        return
-
-    untracked = subprocess.run(
-        ["git", "-C", str(repo), "ls-files", "--others", "--exclude-standard"],
-        check=True,
-        text=True,
-        encoding="utf-8",
-        capture_output=True,
-    ).stdout.strip()
-    actual = subprocess.run(
-        [
-            "git",
-            "-C",
-            str(repo),
-            "diff",
-            "--ignore-space-at-eol",
-            "--binary",
-            "--no-ext-diff",
-            "HEAD",
-            "--",
-        ],
-        check=True,
-        text=True,
-        encoding="utf-8",
-        capture_output=True,
-    ).stdout.replace("\r\n", "\n")
-    expected = patch.read_text(encoding="utf-8").replace("\r\n", "\n")
-    if untracked or actual != expected:
-        changes = worktree_status(repo)
-        raise RuntimeError(f"Unexpected changes in {repo} beyond {patch}:\n{changes}")
+    # Patch the expected index, not the caller's index. A file added by the
+    # patch is then checked as expected content instead of as an untracked file.
+    git = ["git", "-C", str(repo)]
+    with tempfile.TemporaryDirectory() as temporary:
+        env = dict(os.environ, GIT_INDEX_FILE=str(Path(temporary) / "index"))
+        subprocess.run([*git, "read-tree", "HEAD"], env=env, check=True)
+        if patch is not None:
+            subprocess.run(
+                [*git, "apply", "--cached", "--ignore-space-change", str(patch)],
+                env=env,
+                check=True,
+            )
+        changes = subprocess.check_output(
+            [*git, "diff", "--name-status", "--no-ext-diff", "--no-textconv", "--"],
+            env=env, text=True, encoding="utf-8",
+        ).strip()
+        untracked = subprocess.check_output(
+            [*git, "ls-files", "--others"], env=env, text=True, encoding="utf-8",
+        ).strip()
+    if changes or untracked:
+        scope = f" beyond {patch}" if patch is not None else ""
+        details = "\n".join(filter(None, (changes, untracked)))
+        raise RuntimeError(f"Unexpected changes in {repo}{scope}:\n{details}")
 
 
 def clone_or_update_repo(config: dict[str, Any]) -> None:
