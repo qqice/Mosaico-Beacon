@@ -247,6 +247,7 @@ private:
     lv_obj_t* _lockDual = nullptr;
     lv_obj_t* _lockDualClock = nullptr;
     lv_obj_t* _lockDualBattery = nullptr;
+    lv_obj_t* _lockDualBatteryText = nullptr;
     lv_obj_t* _lockDualBolt = nullptr;
     lv_obj_t* _lockFollowAgy = nullptr;
     lv_obj_t* _lockFollowAgyTitle = nullptr;

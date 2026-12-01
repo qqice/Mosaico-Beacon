@@ -12,6 +12,7 @@
 #include <system_config.h>
 #include <memory>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <lvgl.h>
 #include <smooth_ui_toolkit.hpp>
@@ -106,7 +107,15 @@ public:
     /* ---------------------------------- Power --------------------------------- */
     uint8_t getBatteryLevel();
 #ifdef MOSAICO_BOARD
+    // Legacy raw diagnostics only; presentation consumers use batteryDisplay().
     bool isBatteryLevelValid() const;
+    struct BatteryDisplay {
+        std::optional<uint8_t> percent;
+        uint16_t voltageMv = 0; // zero means voltage unavailable
+        std::optional<bool> charging;
+        bool chargeSoon = false;
+    };
+    BatteryDisplay batteryDisplay(bool sample = false);
 #else
     bool isBatteryLevelValid() const { return pmic_ready(); }
 #endif

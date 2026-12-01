@@ -354,7 +354,7 @@ void CodexMicroView::init(lv_obj_t* parent) {
     bool widgetsReady = _lockSessionNumbers[5] && _sessionsCounts && _sessionsLink && _sessionNumbers[5] && _settingsStatus && _lockClock && _clockDate && _rotationCurtain && _otaButton && _otaButtonLabel && _otaStageIcon && _otaTitle && _otaModeBadge && _otaPhase && _otaPercent && _otaMeter && _otaArrow && _otaImageIcon && _otaSignatureIcon && _otaSlotNumbers[0] && _otaSlotNumbers[1] && _otaChips[0] && _otaChips[1] && _wifiIcon && _batteryIcon && _boltIcon && _resetCount && _quotaStatus && _clockIcon && _footer && _historyClock && _historyAge && _historyChart && _trendHint && _lockQuota && _lockBatteryIcon && _lockResetIcon && _lockResetTime;
     widgetsReady = widgetsReady && _lockCreditCoin;
     widgetsReady = widgetsReady && lockCodexTitle && _codexBody && _agyBody && _agyTitle && _agyGroupButton && _agyGroupLabel &&
-        _lockDual && _lockDualClock && _lockDualBattery && _lockDualBolt && _lockFollowAgy && _lockFollowAgyTitle;
+        _lockDual && _lockDualClock && _lockDualBattery && _lockDualBatteryText && _lockDualBolt && _lockFollowAgy && _lockFollowAgyTitle;
     for (size_t i=0;i<2;++i) widgetsReady = widgetsReady && _providerButtons[i] && _providerLabels[i] &&
         _agyRows[i].quota && _agyRows[i].reset && _agyRows[i].meter && _agyRows[i].hourglass &&
         _followAgyRows[i].quota && _followAgyRows[i].reset && _followAgyRows[i].hourglass;
@@ -466,6 +466,8 @@ void CodexMicroView::initLockProviders() {
     _lockDualBattery=createIcon(_lockDual,Icon::BatteryCompact,dualBattery.w,ProviderUnknown);
     place(_lockDualBattery,dualBattery.x,dualBattery.y);
     setIcon(_lockDualBattery,Icon::BatteryCompact,ProviderUnknown,0,false);
+    _lockDualBatteryText=label(_lockDual,dualBolt.x-160,12,156,"",&lv_font_montserrat_14);
+    lv_obj_set_style_text_align(_lockDualBatteryText,LV_TEXT_ALIGN_RIGHT,0);
     _lockDualBolt=createIcon(_lockDual,Icon::Bolt,dualBolt.w,Gold); place(_lockDualBolt,dualBolt.x,dualBolt.y);
     hidden(_lockDualBolt,true);
     auto* codex=createText(_lockDual,120,31,4,0xE9EDF2); place(codex,42,157); setText(codex,"CODEX",0xE9EDF2);
@@ -1670,52 +1672,57 @@ void CodexMicroView::modeEvent(lv_event_t* e) {
     if (!hit->owner->_rotationFault && !hit->owner->_suppressed && !hit->owner->_locked && !hit->owner->_swipeConsumed && !hit->owner->_settingsOpen && !hit->owner->_settingsAnimating && !hit->owner->_slideTo && hit->owner->_rotationPhase == RotationPhase::Idle && !hit->owner->otaBusy()) hit->owner->showHistory(hit->index == 1);
 }
 void CodexMicroView::refreshBattery(uint32_t now) {
-    // Native SOC is display data, not permission to write the gauge or install
-    // firmware. An unverified capacity model must not hide a readable gauge.
-    const auto display = GetHAL().physicalBatteryTelemetry(false).native;
+    const auto display = GetHAL().batteryDisplay(true);
     const auto telemetry = GetHAL().batteryPolicyTelemetry(false);
     _batteryReadTick = now;
     _chargeSupply.update(telemetry.valid, telemetry.currentMa, telemetry.reportedSoc);
     PowerbankKeepalive::observeSupply(telemetry.valid, _chargeSupply.external);
-    _batteryCharging = telemetry.valid && telemetry.currentMa > 3;
+    _batteryCharging = display.charging.value_or(false);
+    const bool showBolt = _batteryCharging || _chargeSupply.external;
     const bool critical = GetHAL().gaugeBootReloadInfo().status == Hal::GaugeBootReloadStatus::Critical;
     _externalPowerReady = MosaicoOta::manualInstallPowerSafe(telemetry, tud_mounted(), critical);
     if (!_locked) renderOtaAction();
+    _batterySeen = true;
+    _batteryValid = display.percent.has_value();
+    const unsigned percent = display.percent.value_or(0); // ignored by icons when invalid
+    char text[32];
+    if (_batteryValid) std::snprintf(text,sizeof(text),"%u%%",percent);
+    else if (display.voltageMv) std::snprintf(text,sizeof(text),"%s %u.%02uV",
+        display.chargeSoon ? "CHARGE" : "?", unsigned(display.voltageMv / 1000),
+        unsigned(display.voltageMv % 1000 / 10));
+    else std::snprintf(text,sizeof(text),"?");
+    const uint32_t color = display.chargeSoon ? Orange : _batteryValid ? levelColor(percent * 100) : Gray;
+    const auto* font = display.chargeSoon ? &lv_font_montserrat_14 : &lv_font_montserrat_20;
     if (_locked) {
-        const auto compactColor=display.valid ? levelColor(static_cast<uint16_t>(display.reportedSoc)*100) : ProviderUnknown;
-        setIcon(_lockDualBattery,Icon::BatteryCompact,compactColor,display.reportedSoc,display.valid);
-        hidden(_lockDualBolt,!_chargeSupply.external);
+        setIcon(_lockDualBattery,Icon::BatteryCompact,display.chargeSoon || _batteryValid ? color : ProviderUnknown,
+            percent,_batteryValid);
+        lv_label_set_text(_lockDualBatteryText,_batteryValid || !display.voltageMv ? "" : text);
+        lv_obj_set_style_text_color(_lockDualBatteryText,lv_color_hex(color),0);
+        hidden(_lockDualBolt,!showBolt);
+        // FOLLOW has no separate bolt; retain charging indication in its row.
+        if (_batteryCharging) {
+            const auto length = std::strlen(text);
+            std::snprintf(text+length,sizeof(text)-length," CHG");
+        }
     }
-    // A busy bus/diagnostic read must not erase the last readable value.
-    if (!display.valid && _batterySeen && _batteryValid) {
-        lv_obj_set_style_text_color(_locked ? _lockBattery : _battery, lv_color_hex(Gray), 0);
-        return;
-    }
-    _batterySeen = true; _batteryValid = display.valid;
-    char text[80];
-    // The qualifier belongs to the same native sample as the shown SOC.
-    // Policy may be unavailable/busy or reject historical experiment state;
-    // neither means the readable native configuration became inconsistent.
-    if (display.valid) std::snprintf(text, sizeof(text), "%u%%%s", static_cast<unsigned>(display.reportedSoc),
-        display.nominalConfigured && !display.knownSafetyCalibrationMismatch ? "*" : "?");
-    else std::snprintf(text, sizeof(text), "?");
-    const uint32_t color = display.valid ? levelColor(static_cast<uint16_t>(display.reportedSoc) * 100) : Gray;
+    lv_point_t size;
+    lv_text_get_size(&size,text,font,0,0,480,LV_TEXT_FLAG_NONE);
     if (_locked) {
+        lv_obj_set_style_text_font(_lockBattery,font,0);
         lv_label_set_text(_lockBattery, text);
-        lv_point_t size;lv_text_get_size(&size,text,&lv_font_montserrat_20,0,0,480,LV_TEXT_FLAG_NONE);
         const auto row=mosaico_lock_sessions::batteryRow(size.x,size.y);
         lv_obj_set_size(_lockBattery,size.x,size.y);place(_lockBatteryIcon,row.iconX,334);place(_lockBattery,row.textX,row.textY);
         lv_obj_set_style_text_color(_lockBattery, lv_color_hex(color), 0);
-        setIcon(_lockBatteryIcon, Icon::Battery, color, display.reportedSoc, display.valid);
+        setIcon(_lockBatteryIcon, Icon::Battery, color, percent, _batteryValid);
     } else {
+        lv_obj_set_style_text_font(_battery,font,0);
         lv_label_set_text(_battery, text);
-        lv_point_t size;lv_text_get_size(&size,text,&lv_font_montserrat_20,0,0,480,LV_TEXT_FLAG_NONE);
         const auto row=mosaico_lock_sessions::awakeBatteryRow(size.x,size.y);
         lv_obj_set_size(_battery,row.textWidth,size.y);place(_battery,row.textX,row.textY);
         place(_batteryIcon,row.iconX,20);place(_boltIcon,row.boltX,24);
         lv_obj_set_style_text_color(_battery, lv_color_hex(color), 0);
-        setIcon(_batteryIcon, Icon::Battery, color, display.reportedSoc, display.valid);
-        if (_chargeSupply.external) lv_obj_remove_flag(_boltIcon, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(_boltIcon, LV_OBJ_FLAG_HIDDEN);
+        setIcon(_batteryIcon, Icon::Battery, color, percent, _batteryValid);
+        hidden(_boltIcon,!showBolt);
     }
 
 }
@@ -2561,6 +2568,7 @@ void CodexMicroView::wakeDisplay() {
     if (_overlay) lv_obj_add_flag(_overlay, LV_OBJ_FLAG_HIDDEN);
     if (_lockPanel) lv_obj_add_flag(_lockPanel, LV_OBJ_FLAG_HIDDEN);
     _creditReading = {}; // A cached response cannot roll; a newly received response can.
+    _batterySeen = false; // Refresh the awake row after using the lock-only rows.
     refreshQuota(GetHAL().millis());
     if (_page == Page::History) refreshHistory();
     refreshDisplaySettings();

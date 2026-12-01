@@ -2589,9 +2589,18 @@ void SerialDebug::printStatus()
     const Hal::Diagnostics hal         = GetHAL().diagnostics();
     const CodexMicroState state        = GetCodexMicroBle().snapshot();
     const CodexMicroBleDiagnostics ble = GetCodexMicroBle().diagnostics();
-    debugPrintf("DBG STATUS firmware=%s battery=%u charging=%s ui=%s heap_free=%lu heap_min=%lu\r\n",
-                system_config::FirmwareVersion, static_cast<unsigned>(GetHAL().getBatteryLevel()),
-                onOff(GetHAL().isBatteryCharging()), _app.debugScreenName(),
+    char batteryLevel[8] = "null";
+#ifdef MOSAICO_BOARD
+    const auto battery = GetHAL().batteryDisplay();
+    if (battery.percent) std::snprintf(batteryLevel,sizeof(batteryLevel),"%u",unsigned(*battery.percent));
+    const char* charging = battery.charging.has_value() ? onOff(*battery.charging) : "null";
+#else
+    std::snprintf(batteryLevel,sizeof(batteryLevel),"%u",unsigned(GetHAL().getBatteryLevel()));
+    const char* charging = onOff(GetHAL().isBatteryCharging());
+#endif
+    debugPrintf("DBG STATUS firmware=%s battery=%s charging=%s ui=%s heap_free=%lu heap_min=%lu\r\n",
+                system_config::FirmwareVersion, batteryLevel,
+                charging, _app.debugScreenName(),
                 static_cast<unsigned long>(esp_get_free_heap_size()),
                 static_cast<unsigned long>(esp_get_minimum_free_heap_size()));
     debugPrintf(

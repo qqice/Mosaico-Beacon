@@ -30,6 +30,7 @@
 #include "../legacy_factory_mac.h"
 #include "../utils/settings/settings.h"
 #include "mosaico_gauge_model.h"
+#include "mosaico_gauge_trust.h"
 #include "mosaico_official_gauge.h"
 #include "mosaico_fcc_limit_journal_codec.h"
 #include "mosaico_ocv_diagnostic_model.h"
@@ -299,6 +300,8 @@ uint16_t battery_mv = 0;
 int16_t battery_raw_ma = 0;
 int64_t battery_sample_us = 0;
 Hal::BatteryTelemetry battery_telemetry;
+mosaico_gauge_trust::Guard gauge_trust; // battery_mutex; presentation only
+int64_t display_sample_us = 0, display_reload_us = 0;
 portMUX_TYPE touch_mux = portMUX_INITIALIZER_UNLOCKED;
 Hal::TouchPoint cached_touch;
 std::atomic<uint32_t> frames{0}, refresh_calls{0}, refresh_max_us{0};
@@ -1918,7 +1921,7 @@ bool Hal::pmic_ready() const
 uint8_t Hal::getBatteryLevel()
 {
     std::lock_guard<std::mutex> lock(battery_mutex);
-    // UI/policy owns refresh. BLE must not wait behind a long gauge transaction.
+    // Raw diagnostic value, not a presentation percentage.
     return battery_valid ? battery_soc : 0;
 }
 
@@ -1926,6 +1929,33 @@ bool Hal::isBatteryLevelValid() const
 {
     std::lock_guard<std::mutex> lock(battery_mutex);
     return gauge && battery_valid;
+}
+
+Hal::BatteryDisplay Hal::batteryDisplay(bool sample)
+{
+    // BLE reads the cached sweep; neither consumer waits behind maintenance.
+    std::unique_lock<std::recursive_mutex> transaction(gauge_transaction_mutex, std::try_to_lock);
+    if (!transaction.owns_lock()) return {};
+    std::unique_lock<std::mutex> lock(battery_mutex, std::try_to_lock);
+    if (!lock.owns_lock()) return {};
+    if (gauge_boot_info.attempted && gauge_boot_after.sampledUs != display_reload_us) {
+        display_reload_us = gauge_boot_after.sampledUs;
+        gauge_trust.invalidate();
+    }
+    if (sample) sample_battery_locked();
+    if (!battery_sample_us || battery_sample_us < display_reload_us ||
+        esp_timer_get_time() - battery_sample_us >
+            int64_t(mosaico_gauge_trust::Guard::MaxGapMs) * 1000) return {};
+    const auto& t = battery_telemetry;
+    if (battery_sample_us != display_sample_us) {
+        display_sample_us = battery_sample_us;
+        gauge_trust.observe({uint64_t(battery_sample_us) / 1000, t.designMah, t.remainingMah,
+            t.rawCoulombMah, t.voltageMv, t.currentMa, t.averageCurrentMa, t.reportedSoc,
+            t.valid, t.nominalConfigured && !t.knownSafetyCalibrationMismatch,
+            t.rawCoulombValid, bool(t.batteryStatus & 0x0200)}); // BatteryStatus.FC
+    }
+    if (!t.valid) return {};
+    return {gauge_trust.percent(), t.voltageMv, t.currentMa > 3, gauge_trust.chargeSoon()};
 }
 
 bool Hal::isBatteryCharging(bool strict)

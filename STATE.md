@@ -26,10 +26,13 @@ ESP-Mosaico（ESP32-S31）硬件监看 Codex、Antigravity 额度、历史和会
 - AGY 防倒灌：2026-12-01 macmini 旧进程样本回归测试；被动捕获/导入保留未过期窗口，主动刷新另拒绝已过期 5h 与倒退 reset，拒绝不续活快照。
 - 主动刷新统一门控：600 s 冷却、滚动 24 h 最多 48 次、10/20/40/80 min 退避、连续第 5 次失败或明确登录/限流/不兼容暂停 24 h；不改上游时间字段。
 - AGY 冷启先出现临时未登录，再从钥匙串加载未过期凭据并完成本地 OAuth；短暂登录提示不再中断采样，若退出或超时且没有有效样本仍暂停。调度状态持久化脱敏结果、起始时间和延迟，兼容旧 v1。
+- SOC 护栏：启动/重载先未知；同 epoch 放电 RawCC 净增 ≥5 且 RM 未跟踪即锁存，连续两个各 ≥5 的一致窗口才能恢复。UI/BLE 未知不报百分比；带载 ≤3.65 V 去抖后提示充电，仅作展示，不改 BQ 写入、原始诊断或 OTA/NAND 门槛。
+- 63 个 boot 474 实测放电点和 2 个插电点均未发布假 96%；第 5 点锁存，EDV 跳变不解锁。离线指定 21 项通过；额外 gauge status/trace 5 项通过，boot reload 的 3 项夹具错误在基线同样复现。
 
 ## 4. 最小验证命令
 在仓库根目录使用有 `pyserial` 的 Python（可用 ESP-IDF venv）；macOS 用 `python3`，Windows 在已激活的 venv 中用 `python` 替代：
 ```sh
+python3 -m unittest discover -s tools -p test_mosaico_gauge_trust.py
 python3 -m unittest discover -s tools -p test_mosaico_provider_view.py
 python3 -m unittest discover -s tools -p test_mosaico_locked_refresh.py
 python3 -m unittest discover -s tools -p test_mosaico_settings_console.py
@@ -53,3 +56,4 @@ AGY 主动刷新分支在 macmini：默认 Python 3.15.2 与 CLT Python 3.9.6 �
 - USB CDC：`python3 tools/mosaico_ota_update.py --port COM12`；maintenance 加 `--maintenance-sha <SHA256> --expected-version <版本>`；`--log <新文件>` 可选且独占写入。UART 不给板供电。
 - 旧 GSJ2/GSJ3/GCT1/GCC1 只读识别；`debug gauge-legacy-recovery restore CONFIRM` 仅 CDC 单次恢复可信旧记录。GCC1 必须与 GCT1 配对，损坏或未知时保持阻断。
 - Wave 1–3 构建和测试证据在 `.artifacts/mosaico/wave{1,2,3}/`；Wave 3 保留 App Server 桥接、S31 overlays 与台架。
+- SOC 护栏在 ESP-IDF 6.1.1 上完整构建 S31 dual-v2；本轮仅子分支提交，未合入、推送、刷机或上板验收。

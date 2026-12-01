@@ -1704,8 +1704,7 @@ void CodexMicroBle::handleRpc(const cJSON* request, uint32_t generation)
     }
 
     if (std::strcmp(method, "device.status") == 0) {
-        CodexMicroState state = snapshot();
-        cJSON* result         = cJSON_CreateObject();
+        cJSON* result = cJSON_CreateObject();
         if (result == nullptr) {
             ++_rpc_errors;
             return;
@@ -1714,18 +1713,18 @@ void CodexMicroBle::handleRpc(const cJSON* request, uint32_t generation)
         cJSON_AddNumberToObject(result, "profile_index", 0);
         cJSON_AddNumberToObject(result, "layer_index", 1);
 #ifdef MOSAICO_BOARD
-        const auto battery = GetHAL().getBatteryLevel();
-        const bool valid = GetHAL().isBatteryLevelValid();
-        cJSON_AddBoolToObject(result, "battery_valid", valid);
+        const auto battery = GetHAL().batteryDisplay();
+        cJSON_AddBoolToObject(result, "battery_valid", battery.percent.has_value());
         cJSON_AddBoolToObject(result, "battery_approx", true);
-        if (valid) {
-            cJSON_AddNumberToObject(result, "battery", battery);
-            cJSON_AddBoolToObject(result, "is_charging", GetHAL().isBatteryCharging());
-        } else {
-            cJSON_AddNullToObject(result, "battery");
-            cJSON_AddNullToObject(result, "is_charging");
-        }
+        if (battery.percent) cJSON_AddNumberToObject(result, "battery", *battery.percent);
+        else cJSON_AddNullToObject(result, "battery");
+        if (battery.voltageMv) cJSON_AddNumberToObject(result, "battery_mv", battery.voltageMv);
+        else cJSON_AddNullToObject(result, "battery_mv");
+        if (battery.charging) cJSON_AddBoolToObject(result, "is_charging", *battery.charging);
+        else cJSON_AddNullToObject(result, "is_charging");
+        cJSON_AddBoolToObject(result, "battery_charge_soon", battery.chargeSoon);
 #else
+        const auto state = snapshot();
         cJSON_AddNumberToObject(result, "battery", state.battery);
         cJSON_AddBoolToObject(result, "is_charging", state.charging);
 #endif
