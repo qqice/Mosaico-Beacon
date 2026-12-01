@@ -22,7 +22,8 @@ ESP-Mosaico（ESP32-S31）硬件监看 Codex、Antigravity 额度、历史和会
 - 先前临时子 worktree 已清理；正在准备首批独立 MicroLink 上游 PR（A01/A02/A03），本轮仅推送 fork 分支与编写草案。
 - 保留 Windows 迁移基线 `b4f9fd9`（`backup/pre-orca-migration`）；主机设置支持 `lock_view_follow`、`smart_keepalive`。
 - AGY 被动采集：合法不变样本每 60 秒续活 `observed_epoch`，数值变更立即写；健康侧车不含原文。SSH v1 快照和固件 v2/v3 字段保持兼容。
-- `agy-refresh-impl`：Stop + 5h 边界、默认关闭的 20–30 分钟兜底、隔离 PTY；非退化且仍有有效窗口的不变样本可经显式 active ingest 续活，未演进的 reset 保留待办。
+- AGY 主动刷新：Stop + 5h 边界、默认关闭的 20–30 分钟兜底、隔离 PTY；有效且非退化的不变样本可续活，已过期 5h 槽（含落盘时已过期）按槽和 reset 去重待办。
+- AGY 防倒灌：2026-12-01 macmini 旧进程样本回归测试；被动捕获/导入保留未过期窗口，主动刷新另拒绝已过期 5h 与倒退 reset，拒绝不续活快照。
 - 主动刷新统一门控：600 s 冷却、滚动 24 h 最多 48 次、10/20/40/80 min 退避、连续第 5 次失败或明确登录/限流/不兼容暂停 24 h；不改上游时间字段。
 - AGY 冷启先出现临时未登录，再从钥匙串加载未过期凭据并完成本地 OAuth；短暂登录提示不再中断采样，若退出或超时且没有有效样本仍暂停。调度状态持久化脱敏结果、起始时间和延迟，兼容旧 v1。
 
@@ -43,7 +44,7 @@ AGY 主动刷新分支在 macmini：默认 Python 3.15.2 与 CLT Python 3.9.6 �
 - `.worktreeinclude` 无复制条目；上述最小验证只需本机 Python/pyserial 和可发现的 C++17 工具链。
 - 完整构建用 ESP-IDF 6.1.1；每个 Worktree 用 `fetch_repos.py` 按 `repos.json` 重建忽略的 `components/` 依赖，IDF 生成 `managed_components/`、`sdkconfig` 和构建输出。
 - Mac 生产配置、AGY 快照、钥匙串与 OTA 签名材料不复制；独立联调按 `docs/macos-service.md`、`docs/antigravity-quota.md` 另行配置。
-- macmini 已加载主动刷新及方案 B；首次受控验收因启动提示误触发暂停，修复后的单次生产验收以部署记录为准。真实 5h 跨界长期运行和 Chat/ACP 覆盖仍待验证。
+- macmini 已启用主动刷新及方案 B；生产恢复以本轮部署验收为准，真实 5h 跨界长期运行和 Chat/ACP 覆盖仍待验证。
 - MicroLink 迁移验证：75 项中 72 通过，3 项旧基线夹具失败已对照复现（DERP event trace 两项、Tailnet startup budget 一项）；不修改它们。
 
 ## 6. S31 OTA 构建与恢复

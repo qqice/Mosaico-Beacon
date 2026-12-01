@@ -43,8 +43,10 @@ def encode(obj):
     return json.dumps(obj).encode("ascii")
 
 
-def cli(source, mode, raw=b"", *options):
-    return subprocess.run([sys.executable, agy.__file__, "--source", str(source), *options, mode],
+def cli(source, mode, raw=b"", *options, now=None):
+    script = ([agy.__file__] if now is None else ["-c", f"import runpy, time; time.time = lambda: {now}; "
+                                                f"runpy.run_path({agy.__file__!r}, run_name='__main__')"])
+    return subprocess.run([sys.executable, *script, "--source", str(source), *options, mode],
                           input=raw, capture_output=True, timeout=10)
 
 
@@ -70,12 +72,14 @@ class AgySnapshotTests(unittest.TestCase):
             # and ingest. Even the later active timestamp must not lose its slot.
             extra = agy.Window("known", 3000, now+600)
             passive = agy.Snapshot(now, first.windows[:2] + (extra, agy.UNKNOWN))
-            self.assertTrue(agy.save_snapshot(target, passive, now))
+            self.assertEqual(agy.save_snapshot(target, passive, now), "changed")
             older = agy.Snapshot(now-2, passive.windows)
-            for rejected in (older, agy.Snapshot(now+1, candidate.windows)):
+            for rejected, code in ((older, 2), (agy.Snapshot(now+1, candidate.windows), 0)):
                 with self.subTest(observed=rejected.observed_epoch):
-                    self.assertEqual(cli(target, "ingest", rejected.encode(), "--active").returncode, 2)
+                    self.assertEqual(cli(target, "ingest", rejected.encode(), "--active").returncode, code)
                     self.assertEqual(agy.read_snapshot(target, now), passive)
+            self.assertEqual(json.loads(target.with_suffix(".json.health.json").read_bytes())["last_result"],
+                             "stale_regression")
 
     def test_observed_fixture_preserves_zero_and_drops_raw_data(self):
         snap = agy.normalize_event(encode(fixture()), NOW)
@@ -118,11 +122,11 @@ class AgySnapshotTests(unittest.TestCase):
             first = agy.normalize_event(encode(fixture()), NOW)
             same = agy.normalize_event(encode(fixture(remaining=693)), NOW+2)
             newer = agy.normalize_event(encode(fixture(0.8)), NOW+3)
-            self.assertTrue(agy.save_snapshot(path, first, NOW))
-            self.assertFalse(agy.save_snapshot(path, same, NOW+2))
+            self.assertEqual(agy.save_snapshot(path, first, NOW), "changed")
+            self.assertEqual(agy.save_snapshot(path, same, NOW+2), "unchanged")
             self.assertEqual(agy.read_snapshot(path, NOW+2).observed_epoch, NOW)
-            self.assertTrue(agy.save_snapshot(path, newer, NOW+3))
-            self.assertFalse(agy.save_snapshot(path, first, NOW+3))
+            self.assertEqual(agy.save_snapshot(path, newer, NOW+3), "changed")
+            self.assertEqual(agy.save_snapshot(path, first, NOW+3), "unchanged")
             self.assertEqual(agy.read_snapshot(path, NOW+3), newer)
             path.write_bytes(b"\x00" * (agy.MAX_SNAPSHOT+1))
             self.assertIsNone(agy.read_snapshot(path, NOW+3))
@@ -167,7 +171,7 @@ class AgySnapshotTests(unittest.TestCase):
                     self.assertEqual(send.call_args.kwargs["timeout"], 12)
                 self.assertFalse(agy.schedule_relay(args, NOW+600))
                 next_snap = agy.normalize_event(encode(fixture(remaining=42)), NOW+601)
-                self.assertFalse(agy.save_snapshot(args.source, next_snap, NOW+601))
+                self.assertEqual(agy.save_snapshot(args.source, next_snap, NOW+601), "unchanged")
                 self.assertTrue(agy.schedule_relay(args, NOW+601))
                 self.assertFalse(agy.schedule_relay(args, NOW+602))
                 self.assertEqual(launch.call_count, 3)
@@ -182,6 +186,47 @@ class CaptureHealthTests(unittest.TestCase):
 
     def capture(self, raw, when):
         agy.capture(argparse.Namespace(source=self.source, host=None), io.BytesIO(raw), when)
+
+    def test_macmini_20261201_stale_exit_does_not_overwrite_capture_or_ingest(self):
+        def event(*slots):
+            return encode({"quota": {key: {"remaining_fraction": bp / 10000, "reset_time": iso(reset)}
+                                     for key, bp, reset in slots}})
+
+        first, later = 1796128159, 1796128681
+        self.capture(event(("gemini-5h", 8289, 1796141110), ("gemini-weekly", 9048, 1796709910),
+                           ("3p-weekly", 9929, 1796676533)), first)
+        stale = event(("gemini-5h", 8619, 1796072617), ("gemini-weekly", 6700, 1796600105))
+        snapshot = agy.normalize_event(stale, later)
+        original = file_identity(self.source)
+        for mode, raw, options in (("capture", stale, ()), ("ingest", snapshot.encode(), ()),
+                                   ("ingest", snapshot.encode(), ("--active",))):
+            with self.subTest(mode=mode, options=options):
+                self.health.unlink(missing_ok=True)
+                run = cli(self.source, mode, raw, *options, now=later)
+                self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b"", b""))
+                self.assertEqual(file_identity(self.source), original)
+                self.assertEqual(agy.read_snapshot(self.source, later).observed_epoch, first)
+                self.assertEqual(json.loads(self.health.read_bytes())["last_result"], "stale_regression")
+
+    def test_live_reset_guard_and_legitimate_passive_evolution(self):
+        first = agy.Window("known", 9000, NOW+20)
+        weekly = agy.Window("known", 8000, NOW+600)
+        old = agy.Snapshot(NOW, (first, weekly, agy.UNKNOWN, agy.UNKNOWN))
+        for label, when, five_hour, other, result in (
+            ("weekly backstep", NOW+1, first, agy.Window("known", 7000, NOW+539), "stale_regression"),
+            ("expired within 60s", NOW+1, agy.Window("known", 9000, NOW+1), weekly, "stale_regression"),
+            ("unknown with no evolution", NOW+1, agy.UNKNOWN, weekly, "stale_regression"),
+            ("unknown with consumption", NOW+1, agy.UNKNOWN, agy.Window("known", 7999, NOW+600), "changed"),
+            ("consumption", NOW+1, agy.Window("known", 8999, NOW+20), weekly, "changed"),
+            ("jitter at 60s", NOW+1, first, agy.Window("known", 8000, NOW+540), "changed"),
+            ("advanced reset", NOW+1, agy.Window("known", 10000, NOW+900), weekly, "changed"),
+            ("recovery after expiry", NOW+20, agy.Window("known", 10000, NOW+900), weekly, "changed"),
+        ):
+            with self.subTest(label=label):
+                self.source.write_bytes(old.encode())
+                candidate = agy.Snapshot(when, (five_hour, other, agy.UNKNOWN, agy.UNKNOWN))
+                self.assertEqual(agy.save_snapshot(self.source, candidate, when), result)
+                self.assertEqual(agy.read_snapshot(self.source, when), candidate if result == "changed" else old)
 
     def test_first_change_and_unchanged_heartbeat_use_separate_timestamps(self):
         self.capture(encode(fixture()), NOW)

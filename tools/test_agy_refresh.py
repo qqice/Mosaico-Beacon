@@ -173,9 +173,9 @@ class SchedulerTests(unittest.TestCase):
         refresh.save_state(self.state, refresh.State(next_fallback_epoch=self.now))
         self.mark()
         attempt = self.now
-        newer = sample(attempt, known(reset), known(attempt + 400))
+        newer = sample(attempt, known(attempt + 100), known(attempt + 400))
         self.assertEqual(self.tick(lambda *_: ("sample", newer), fallback_enabled=True), "published")
-        self.assertEqual(self.state_value().pending_resets, [["gemini-5h", reset]])
+        self.assertEqual(self.state_value().pending_resets, [])
         self.assertEqual(self.state_value().last_stop_epoch, 0)
         self.assertEqual(self.state_value().starts, [attempt])
         self.now += 599
@@ -274,32 +274,71 @@ class SchedulerTests(unittest.TestCase):
         self.state.write_text(json.dumps(doc))
         self.assertEqual(self.tick(), "state_error")
 
-    def test_reset_evolution_after_success_clears_only_advanced_slot(self):
+    def test_active_sample_cannot_leave_any_known_5h_slot_expired(self):
         expired = self.now - 60
         self.write(sample(expired - 1, known(expired), known(self.now + 100), known(expired)))
         fresh = sample(self.now, known(self.now + 100), known(self.now + 100), known(expired))
+        before = self.source.read_bytes()
+        self.assertEqual(self.tick(lambda *_: ("sample", fresh)), "rejected")
+        self.assertEqual(self.state_value().pending_resets, [["3p-5h", expired], ["gemini-5h", expired]])
+        self.assertEqual(self.source.read_bytes(), before)
+
+        self.now += refresh.COOLDOWN
+        fresh = sample(self.now, known(self.now + 100), known(self.now + 100), known(self.now + 100))
         self.assertEqual(self.tick(lambda *_: ("sample", fresh)), "published")
-        self.assertEqual(self.state_value().pending_resets, [["3p-5h", expired]])
-        self.assertEqual(quota.read_snapshot(self.source, self.now), fresh)
+        self.assertEqual(self.state_value().pending_resets, [])
+
+    def test_macmini_20261201_stale_exit_is_rejected_and_landed_expiry_can_self_heal(self):
+        healthy = quota.Snapshot(1796128159, (known(1796141110, 8289), known(1796709910, 9048),
+                                             quota.UNKNOWN, known(1796676533, 9929)))
+        stale = sample(1796128681, known(1796072617, 8619), known(1796600105, 6700))
+        self.now = stale.observed_epoch
+        self.write(healthy)
+        self.mark()
+        info = self.source.stat()
+        self.assertEqual(self.tick(lambda *_: ("sample", stale)), "stale_regression")
+        self.assertEqual(self.state_value().last_result, "stale_regression")
+        health = self.source.with_suffix(".json.health.json")
+        self.assertEqual(json.loads(health.read_bytes())["last_result"], "stale_regression")
+        self.assertEqual(quota.read_snapshot(self.source, self.now), healthy)
+        self.assertEqual((self.source.stat().st_ino, self.source.stat().st_mtime_ns, self.source.read_bytes()),
+                         (info.st_ino, info.st_mtime_ns, healthy.encode()))
+
+        # Model the same stale snapshot having landed before the fix.
+        self.write(stale)
+        refresh.save_state(self.state, refresh.State(starts=[1796128153]))
+        for _ in range(2):
+            self.assertEqual(self.tick(), "cooldown")
+            self.assertEqual(self.state_value().pending_resets, [["gemini-5h", 1796072617]])
+        self.now = 1796128153 + refresh.COOLDOWN
+        recovered = quota.Snapshot(self.now, healthy.windows)
+        self.assertEqual(self.tick(lambda *_: ("sample", recovered)), "published")
+        state = self.state_value()
+        self.assertEqual((state.last_result, state.failures, state.blocked_until, state.pending_resets),
+                         ("ok", 0, 0, []))
+        self.assertEqual(state.starts, [1796128153, self.now])
+        self.assertEqual(quota.read_snapshot(self.source, self.now), recovered)
+        self.assertEqual(self.tick(), "idle")
 
     def test_rejected_samples_leave_snapshot_untouched(self):
         old = sample(self.now - 2, known(self.now + 400), known(self.now + 600))
-        for reason, candidate in (
-            ("missing", None),
-            ("degraded", sample(self.now, weekly=old.windows[1], third=known(self.now + 800))),
-            ("unknown", sample(self.now)),
-            ("only disabled", sample(self.now, quota.DISABLED)),
-            ("expired", sample(self.now, known(self.now), known(self.now - 1))),
-            ("one live slot became expired", sample(self.now, known(self.now), old.windows[1])),
-            ("older", sample(self.now - 3, *old.windows[:3])),
-            ("same epoch", old),
+        for reason, candidate, result in (
+            ("missing", None, "rejected"),
+            ("degraded", sample(self.now, weekly=old.windows[1], third=known(self.now + 800)), "rejected"),
+            ("unknown", sample(self.now), "stale_regression"),
+            ("only disabled", sample(self.now, quota.DISABLED), "rejected"),
+            ("expired", sample(self.now, known(self.now), known(self.now - 1)), "stale_regression"),
+            ("one live slot became expired", sample(self.now, known(self.now), old.windows[1]), "stale_regression"),
+            ("reset back by 1s", sample(self.now, known(self.now + 399), old.windows[1]), "stale_regression"),
+            ("older", sample(self.now - 3, *old.windows[:3]), "rejected"),
+            ("same epoch", old, "rejected"),
         ):
             with self.subTest(reason=reason):
                 self.state.unlink(missing_ok=True)
                 self.write(old)
                 info = self.source.stat()
                 self.mark()
-                self.assertEqual(self.tick(lambda *_: ("sample", candidate)), "rejected")
+                self.assertEqual(self.tick(lambda *_: ("sample", candidate)), result)
                 self.assertEqual(self.source.read_bytes(), old.encode())
                 self.assertEqual((self.source.stat().st_ino, self.source.stat().st_mtime_ns),
                                  (info.st_ino, info.st_mtime_ns))
@@ -313,7 +352,7 @@ class PtyTests(unittest.TestCase):
         self.fake = self.root / "fake-agy"
         self.trace = self.root / "fixture-trace.json"
 
-    def run_fake(self, script, timeout=2):
+    def run_fake(self, script, timeout=2, old=None):
         self.fake.write_text(
             f"#!{sys.executable}\n"
             "import json, os, select, shlex, signal, subprocess, sys, time\n"
@@ -332,7 +371,7 @@ class PtyTests(unittest.TestCase):
             encoding="utf-8",
         )
         self.fake.chmod(0o755)
-        result = refresh.run_pty(self.fake, None, int(time.time()), timeout=timeout)
+        result = refresh.run_pty(self.fake, old, int(time.time()), timeout=timeout)
         self.assertTrue(self.trace.is_file(), f"fake AGY did not reach Python: {result[0]}")
         root, *pids = json.loads(self.trace.read_text())
         self.assertFalse(Path(root).exists(), "isolated settings/spool not cleaned")
@@ -374,6 +413,17 @@ class PtyTests(unittest.TestCase):
         self.assertEqual(self.run_fake("""
             os.write(1, b'Not logged into Antigravity\\n')
         """), ("login", None))
+
+    def test_real_pty_discards_late_cached_sample(self):
+        now = int(time.time())
+        old = sample(now - 1, known(now + 600))
+        self.assertEqual(self.run_fake("""
+            import datetime as dt
+            argv = shlex.split(json.loads(settings.read_text())['statusLine']['command'])
+            stale = dt.datetime.fromtimestamp(time.time() - 600, dt.timezone.utc).isoformat()
+            event = {'quota': {'gemini-5h': {'remaining_fraction': 0.8, 'reset_time': stale}}}
+            subprocess.run(argv, input=json.dumps(event).encode(), check=True)
+        """, old=old), ("stale_regression", None))
 
     def test_timeout_signals_and_reaps_leader_without_input(self):
         status, payload = self.run_fake("""

@@ -31,6 +31,8 @@ MAX_SNAPSHOT = 2048
 MAX_CLOCK_SKEW = 300
 STALE_AFTER_SECONDS = 900
 HEARTBEAT_INTERVAL = 60
+RESET_BACKSTEP_TOLERANCE = 60
+STALE_REGRESSION = "stale_regression"
 RELAY_COOLDOWN = 30
 UINT32_MAX = 0xFFFFFFFF
 SYSTEM_SSH = (str(Path(os.environ.get("SystemRoot", "C:/Windows")) / "System32/OpenSSH/ssh.exe")
@@ -243,41 +245,64 @@ def _atomic_write(path: Path, raw: bytes) -> None:
             temp.unlink(missing_ok=True)
 
 
-def active_candidate(snapshot: Snapshot, old: Snapshot | None, now: int) -> bool:
+def stale_regression(snapshot: Snapshot, old: Snapshot, now: int, *, active: bool = False) -> bool:
+    tolerance = 0 if active else RESET_BACKSTEP_TOLERANCE
+    lost_five_hour = evolved = False
+    for (_, _, period, _), before, after in zip(SLOTS, old.windows, snapshot.windows):
+        previous, reset = before.reset_epoch, after.reset_epoch
+        before_live = previous is not None and previous > now
+        if reset is not None and previous is not None and (before_live or active):
+            if reset < previous - tolerance or (before_live and period == "5h" and reset <= now):
+                return True
+        lost_five_hour |= before_live and period == "5h" and after == UNKNOWN
+        # An unchanged replay carries no evidence to explain a missing 5h slot.
+        if reset is not None and reset > now:
+            evolved |= (not before_live or reset > previous
+                        or (reset == previous and after.remaining_bp < before.remaining_bp))
+    return lost_five_hour and not evolved
+
+
+def active_rejection(snapshot: Snapshot, old: Snapshot | None, now: int) -> str | None:
     """Explicit active ingest must bring a newer, live, non-degraded observation."""
-    def live(window: Window) -> bool:
-        return window.reset_epoch is not None and window.reset_epoch > now
+    if snapshot.observed_epoch > now or (old and snapshot.observed_epoch <= old.observed_epoch):
+        return "rejected"
+    if old and stale_regression(snapshot, old, now, active=True):
+        return STALE_REGRESSION
+    for (_, _, period, _), window in zip(SLOTS, snapshot.windows):
+        if period == "5h" and window.reset_epoch is not None and window.reset_epoch <= now:
+            return "rejected"
+    if not any(w.reset_epoch is not None and w.reset_epoch > now for w in snapshot.windows):
+        return "rejected"
+    if old and (sum(w != UNKNOWN for w in snapshot.windows) < sum(w != UNKNOWN for w in old.windows)
+                or any(before.state == "known" and after.state != "known"
+                       for before, after in zip(old.windows, snapshot.windows))):
+        return "rejected"
+    return None
 
-    if snapshot.observed_epoch > now or not any(map(live, snapshot.windows)):
-        return False
-    if old is None:
-        return True
-    return (snapshot.observed_epoch > old.observed_epoch
-            and sum(w != UNKNOWN for w in snapshot.windows) >= sum(w != UNKNOWN for w in old.windows)
-            and all((before.state != "known" or after.state == "known")
-                    and (not live(before) or live(after))
-                    for before, after in zip(old.windows, snapshot.windows)))
 
-
-def save_snapshot(path: Path, snapshot: Snapshot, now: int, *, active: bool = False) -> bool:
-    """Return whether values changed (passive), or whether active ingest wrote."""
+def save_snapshot(path: Path, snapshot: Snapshot, now: int, *, active: bool = False) -> str:
+    """Check and write under one lock, returning the disposition."""
     with file_lock(path.with_name(path.name + ".lock")):
         try:
             old = decode_snapshot(_read(path), now)
         except (FileNotFoundError, ValueError, OverflowError, RecursionError):
             old = None
         if active:
-            if not active_candidate(snapshot, old, now):
-                return False
-            # Explicit active confirmation may arrive within the passive heartbeat.
-            _atomic_write(path, snapshot.encode())
-            return True
-        if old and snapshot.observed_epoch <= old.observed_epoch:
-            return False
+            rejection = active_rejection(snapshot, old, now)
+        elif old and snapshot.observed_epoch <= old.observed_epoch:
+            rejection = "unchanged"
+        elif old and stale_regression(snapshot, old, snapshot.observed_epoch):
+            rejection = STALE_REGRESSION
+        else:
+            rejection = None
+        if rejection:
+            if rejection == STALE_REGRESSION:
+                _record_health(path, rejection)
+            return rejection
         changed = old is None or old.windows != snapshot.windows
-        if changed or snapshot.observed_epoch - old.observed_epoch >= HEARTBEAT_INTERVAL:
+        if active or changed or snapshot.observed_epoch - old.observed_epoch >= HEARTBEAT_INTERVAL:
             _atomic_write(path, snapshot.encode())
-    return changed
+    return "changed" if changed else "unchanged"
 
 
 def relay_args(args: argparse.Namespace) -> list[str]:
@@ -313,7 +338,7 @@ def _record_health(path: Path, result: str, *, callback: int | None = None,
             last_call, last_valid, last_changed = (
                 old[key] if epoch(old.get(key)) else 0 for key in fields)
             previous = old.get("last_result")
-            new_error = result in ("invalid_payload", "write_error", "relay_error") and result != previous
+            new_error = result in ("invalid_payload", "write_error", "relay_error", STALE_REGRESSION) and result != previous
             if not (new_error or changed or (callback is not None and (
                     not last_call or callback - last_call >= HEARTBEAT_INTERVAL or
                     (valid and callback - last_valid >= HEARTBEAT_INTERVAL)))):
@@ -321,7 +346,8 @@ def _record_health(path: Path, result: str, *, callback: int | None = None,
             # A detached publish failure is diagnostic only, not a hook or sample.
             if callback is not None:
                 if callback < last_call and previous in (
-                        "changed", "unchanged", "no_quota", "invalid_payload", "write_error", "relay_error"):
+                        "changed", "unchanged", "no_quota", "invalid_payload", "write_error", "relay_error",
+                        STALE_REGRESSION):
                     result = previous
                 last_call = max(last_call, callback)
                 if valid:
@@ -402,11 +428,13 @@ def capture(args: argparse.Namespace, stream: BinaryIO, now: int) -> None:
         return
     changed = False
     try:
-        changed = save_snapshot(args.source, snapshot, now)
+        result = save_snapshot(args.source, snapshot, now)
     except OSError:
         result = "write_error"
     else:
-        result = "changed" if changed else "unchanged"
+        if result == STALE_REGRESSION:
+            return
+        changed = result == "changed"
         if args.host:
             try:
                 schedule_relay(args, now)
@@ -442,9 +470,9 @@ def main() -> int:
         return 0 if published else 1
     try:
         if args.mode == "ingest":
-            saved = save_snapshot(args.source, decode_snapshot(bounded_stdin(sys.stdin.buffer, MAX_SNAPSHOT), now),
-                                  now, active=args.active)
-            if args.active and not saved:
+            result = save_snapshot(args.source, decode_snapshot(bounded_stdin(sys.stdin.buffer, MAX_SNAPSHOT), now),
+                                   now, active=args.active)
+            if args.active and result == "rejected":
                 return 2
         else:
             snapshot = normalize_event(bounded_stdin(sys.stdin.buffer, MAX_EVENT), now, replay=True)

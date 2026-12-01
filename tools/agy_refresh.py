@@ -51,7 +51,7 @@ LOGIN_HINT = re.compile(rb"\b(?:not (?:logged|signed) (?:in|into)|no credentials
                         rb"please (?:log[ -]?in|sign[ -]?in)|choose an authentication method)\b"
                         rb"|/auth/login\b", re.I)
 ANSI = re.compile(rb"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
-ATTEMPT_RESULTS = {"ok", "renewed", "timeout", "child_exit", "rejected", "executor_error",
+ATTEMPT_RESULTS = {"ok", "renewed", "timeout", "child_exit", "rejected", quota.STALE_REGRESSION, "executor_error",
                    "ingest_error", INTERRUPTED, *PAUSE_SIGNALS}
 RUN_FIELDS = {"last_result", "last_run_epoch", "last_latency_ms"}
 
@@ -148,7 +148,7 @@ def reconcile(state: State, snapshot: quota.Snapshot | None, now: int) -> None:
             continue
         if reset > now:
             pending = {pair for pair in pending if pair[0] != key or pair[1] >= reset}
-        elif now >= reset + RESET_GRACE and snapshot.observed_epoch < reset:
+        elif now >= reset + RESET_GRACE:
             pending.add((key, reset))
     state.pending_resets = [list(pair) for pair in sorted(pending)]
 
@@ -207,10 +207,11 @@ def run_pty(agy: Path, old: quota.Snapshot | None, started: int, *,
             deadline = time.monotonic() + timeout
             tail = b""
             login_hint = False
+            sample_failure = None
             while not cancelled():
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    return ("login" if login_hint else "timeout"), None
+                    return ("login" if login_hint else sample_failure or "timeout"), None
                 readable, _, _ = select.select([master], [], [], min(0.1, remaining))
                 eof = False
                 if readable:
@@ -230,10 +231,14 @@ def run_pty(agy: Path, old: quota.Snapshot | None, started: int, *,
                         tail = (tail + chunk)[-2048:]
                 now = int(clock())
                 sample = quota.read_snapshot(spool, now)
-                if sample and sample.observed_epoch >= started and quota.active_candidate(sample, old, now):
-                    return "sample", sample
+                if sample and sample.observed_epoch >= started:
+                    rejection = quota.active_rejection(sample, old, now)
+                    if rejection is None:
+                        return "sample", sample
+                    if rejection == quota.STALE_REGRESSION:
+                        sample_failure = rejection
                 if eof:
-                    return ("login" if login_hint else "child_exit"), None
+                    return ("login" if login_hint else sample_failure or "child_exit"), None
             return INTERRUPTED, None
         finally:
             try:
@@ -241,16 +246,6 @@ def run_pty(agy: Path, old: quota.Snapshot | None, started: int, *,
                     stop_group(proc)
             finally:
                 os.close(master)
-
-
-def ingest(source: Path, sample: quota.Snapshot) -> str:
-    try:
-        result = subprocess.run([sys.executable, str(QUOTA_TOOL), "--source", str(source), "--active", "ingest"],
-                                input=sample.encode(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                timeout=5, check=False)
-    except (OSError, subprocess.TimeoutExpired):
-        return "ingest_error"
-    return {0: "published", 2: "rejected"}.get(result.returncode, "ingest_error")
 
 
 def tick(state_path: Path, source: Path, refresh, *, fallback_enabled=False,
@@ -303,15 +298,20 @@ def tick(state_path: Path, source: Path, refresh, *, fallback_enabled=False,
             current = quota.read_snapshot(source, finished)
             reconcile(state, current, finished)
             if result == "sample":
-                if (sample is None or sample.observed_epoch < now
-                        or not quota.active_candidate(sample, current, finished)):
+                if sample is None or sample.observed_epoch < now:
                     result = "rejected"
                 else:
-                    result = ingest(source, sample)
+                    # Use the locked disposition: the CLI quietly acknowledges
+                    # stale regressions without publishing them.
+                    try:
+                        result = quota.save_snapshot(source, sample, finished, active=True)
+                    except OSError:
+                        result = "ingest_error"
             finished = int(clock())
-            if result == "published":
+            if result in ("changed", "unchanged"):
                 state.failures = state.blocked_until = 0
-                state.last_result = "renewed" if current and current.windows == sample.windows else "ok"
+                state.last_result = "renewed" if result == "unchanged" else "ok"
+                result = "published"
                 # Even if immediately superseded, ingest proved this sample was current.
                 reconcile(state, sample, finished)
                 reconcile(state, quota.read_snapshot(source, finished), finished)
