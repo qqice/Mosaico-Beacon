@@ -8,7 +8,6 @@
 #include "api_credit_display.h"
 #include "quota_trend_geometry.h"
 #include "quota_display_cache.h"
-#include "quota_provider_view.h"
 #include "session_status_model.h"
 #include "lock_session_geometry.h"
 #include "keyboard_style_model.h"
@@ -215,12 +214,13 @@ void CodexMicroView::init(lv_obj_t* parent) {
     _codexBody=lv_obj_create(_quotaPage); panel(_codexBody,0,0,440,360,0);
     lv_obj_add_flag(_codexBody,LV_OBJ_FLAG_EVENT_BUBBLE); lv_obj_set_scroll_dir(_codexBody,LV_DIR_VER);
     _quotaStatus = createText(_codexBody, 440, 78); place(_quotaStatus, 0, 116); setText(_quotaStatus, "--", Gray);
+    constexpr auto title=mosaico_provider::awakeTitle(false);
     for (size_t i = 0; i < _cards.size(); ++i) {
         _cards[i] = lv_obj_create(_codexBody); panel(_cards[i], 0, static_cast<int>(i) * 362, 436, 350, 0);
         lv_obj_add_flag(_cards[i], LV_OBJ_FLAG_EVENT_BUBBLE);
-        _cardTitles[i] = label(_cards[i], 14, 0, 286, "", &lv_font_montserrat_20);
+        _cardTitles[i] = label(_cards[i], title.x, title.y, title.w, "", &lv_font_montserrat_20);
         lv_obj_set_height(_cardTitles[i], 30); lv_label_set_long_mode(_cardTitles[i], LV_LABEL_LONG_MODE_DOTS);
-        _cardBadges[i] = createText(_cards[i], 408, 40, 5, 0xE9EDF2); place(_cardBadges[i], 14, 0);
+        _cardBadges[i] = createText(_cards[i], title.w, title.h, 5, 0xE9EDF2); place(_cardBadges[i], title.x, title.y);
         _cardValues[i] = createText(_cards[i], 160, 56, 4); place(_cardValues[i], 52, 48);
         _secondValues[i] = createText(_cards[i], 160, 56, 4); place(_secondValues[i], 264, 48);
         for (size_t j = 0; j < 2; ++j) {
@@ -331,6 +331,7 @@ void CodexMicroView::init(lv_obj_t* parent) {
     _lockQuota = createText(_lockPanel, 400, 90, 12); place(_lockQuota, 40, 148);
     auto* lockCodexTitle=createText(_lockPanel,360,26,3,0xE9EDF2);
     place(lockCodexTitle,60,128); setText(lockCodexTitle,"CODEX",0xE9EDF2);
+    _followCodexAge.init(_lockPanel,mosaico_provider::followCodexAge);
     _lockCreditCoin = createIcon(_lockPanel, Icon::Coin, 42, Gold);
     if (_lockCreditCoin) lv_obj_add_flag(_lockCreditCoin, LV_OBJ_FLAG_HIDDEN);
     _lockResetIcon = createIcon(_lockPanel, Icon::Hourglass, 28, Cyan);
@@ -359,6 +360,8 @@ void CodexMicroView::init(lv_obj_t* parent) {
         _agyRows[i].quota && _agyRows[i].reset && _agyRows[i].meter && _agyRows[i].hourglass &&
         _followAgyRows[i].quota && _followAgyRows[i].reset && _followAgyRows[i].hourglass;
     for (const auto& row:_dualRows) widgetsReady = widgetsReady && row.quota && row.reset;
+    for (const auto* badge:{&_awakeAge,&_dualCodexAge,&_dualAgyAge,&_followCodexAge,&_followAgyAge})
+        widgetsReady = widgetsReady && badge->icon && badge->text;
     widgetsReady = widgetsReady && _apiCreditFooter && _apiCreditIcon && _apiCreditAmount && _apiCreditDate;
     for (auto* number : _lockSessionNumbers) widgetsReady = widgetsReady && number;
     for (auto* icon : _resetIcons) widgetsReady = widgetsReady && icon;
@@ -375,11 +378,13 @@ void CodexMicroView::init(lv_obj_t* parent) {
     GetHAL().setMotionIdle(_rotationFault);
 }
 void CodexMicroView::initQuotaProviders() {
+    using namespace mosaico_provider;
     _agyBody=lv_obj_create(_quotaPage); panel(_agyBody,0,0,440,360,0);
     lv_obj_add_flag(_agyBody,LV_OBJ_FLAG_EVENT_BUBBLE);
-    _agyTitle=createText(_agyBody,408,40,5,0xE9EDF2);
-    place(_agyTitle,14,0); setText(_agyTitle,"GEMINI",0xE9EDF2);
-    _agyGroupButton=lv_button_create(_agyBody); panel(_agyGroupButton,14,0,62,39,0x142634);
+    constexpr auto title=awakeTitle(false);
+    _agyTitle=createText(_agyBody,title.w,title.h,5,0xE9EDF2);
+    place(_agyTitle,title.x,title.y); setText(_agyTitle,"GEMINI",0xE9EDF2);
+    _agyGroupButton=lv_button_create(_agyBody); panel(_agyGroupButton,awakeGroup.x,awakeGroup.y,awakeGroup.w,awakeGroup.h,0x142634);
     _agyGroupLabel=label(_agyGroupButton,0,8,62,"3P",&lv_font_montserrat_16);
     lv_obj_set_style_text_align(_agyGroupLabel,LV_TEXT_ALIGN_CENTER,0);
     lv_obj_remove_flag(_agyGroupLabel,LV_OBJ_FLAG_CLICKABLE);
@@ -399,7 +404,7 @@ void CodexMicroView::initQuotaProviders() {
     }
     for (size_t i=0;i<2;++i) {
         const int w=i==0?68:59;
-        _providerButtons[i]=lv_button_create(_quotaPage); panel(_providerButtons[i],i==0?310:379,0,w,39);
+        _providerButtons[i]=lv_button_create(_quotaPage); panel(_providerButtons[i],i==0?awakeCodexButtonX:379,0,w,39);
         lv_obj_set_style_border_width(_providerButtons[i],1,0);
         _providerLabels[i]=label(_providerButtons[i],0,10,w-2,i==0?"CODEX":"AGY",&lv_font_montserrat_14);
         lv_obj_set_style_text_align(_providerLabels[i],LV_TEXT_ALIGN_CENTER,0);
@@ -407,6 +412,7 @@ void CodexMicroView::initQuotaProviders() {
         lv_obj_add_flag(_providerButtons[i],LV_OBJ_FLAG_EVENT_BUBBLE);
         _providerHits[i]={this,i}; lv_obj_add_event_cb(_providerButtons[i],quotaProviderEvent,LV_EVENT_CLICKED,&_providerHits[i]);
     }
+    _awakeAge.init(_quotaPage,awakeAge);
     showQuotaProvider();
 }
 void CodexMicroView::showQuotaProvider() {
@@ -447,6 +453,7 @@ void CodexMicroView::initLockProviders() {
     lv_obj_set_style_radius(_lockFollowAgy,0,0);
     _lockFollowAgyTitle=createText(_lockFollowAgy,360,38,5,Blue); place(_lockFollowAgyTitle,60,9);
     setText(_lockFollowAgyTitle,"AGY",Blue);
+    _followAgyAge.init(_lockFollowAgy,followAgyAge);
     auto* line=lv_obj_create(_lockFollowAgy); panel(line,239,67,1,113,0x29353D);
     for (unsigned i=0;i<2;++i) {
         const int x=i==0?22:250;
@@ -471,9 +478,10 @@ void CodexMicroView::initLockProviders() {
     _lockDualBolt=createIcon(_lockDual,Icon::Bolt,dualBolt.w,Gold); place(_lockDualBolt,dualBolt.x,dualBolt.y);
     hidden(_lockDualBolt,true);
     auto* codex=createText(_lockDual,120,31,4,0xE9EDF2); place(codex,42,157); setText(codex,"CODEX",0xE9EDF2);
-    auto* hourglass=createIcon(_lockDual,Icon::Hourglass,28,Cyan); place(hourglass,410,158);
+    _dualCodexAge.init(_lockDual,dualCodexAge);
     line=lv_obj_create(_lockDual); panel(line,42,262,396,1,0x29353D);
     auto* antigravity=createText(_lockDual,72,31,4,Blue); place(antigravity,42,281); setText(antigravity,"AGY",Blue);
+    _dualAgyAge.init(_lockDual,dualAgyAge);
     for (unsigned i=0;i<3;++i) {
         const int y=dualRowY(i);
         auto* tag=createText(_lockDual,45,48,4,ProviderWindow);
@@ -504,6 +512,8 @@ void CodexMicroView::refreshProviderQuota(uint64_t codexEpoch,bool codexKnown) {
     if (!_locked && _showAgy) {
         const bool multiple=mosaico_provider::thirdParty(agy,epoch);
         if (!multiple) _agyGroup=0;
+        const auto title=mosaico_provider::awakeTitle(multiple);
+        place(_agyTitle,title.x,title.y); lv_obj_set_width(_agyTitle,title.w);
         hidden(_agyGroupButton,!multiple);
         if (multiple) lv_label_set_text(_agyGroupLabel,_agyGroup==0?"3P":"GEM");
         setText(_agyTitle,_agyGroup==0?"GEMINI":"3P",0xE9EDF2);
@@ -555,6 +565,45 @@ void CodexMicroView::refreshProviderQuota(uint64_t codexEpoch,bool codexKnown) {
             place(row.reset,x+28,153); lv_obj_set_width(row.reset,width); setText(row.reset,timer,timerColor);
         }
     }
+}
+
+void CodexMicroView::ProviderAgeWidget::init(lv_obj_t* parent,mosaico_provider::AgeSlot slot) {
+    const int size=mosaico_provider::ageIconSize;
+    icon=createIcon(parent,Icon::Hourglass,size,Cyan); place(icon,slot.right-size,slot.iconY);
+    text=createText(parent,slot.w,slot.h,slot.pitch,mosaico_api_credit::DimOrange);
+    place(text,slot.right-slot.w,slot.y);
+    hidden(icon,true); hidden(text,true);
+}
+void CodexMicroView::ProviderAgeWidget::render(mosaico_provider::AgeSlot slot,const mosaico_provider::AgeBadge& badge) {
+    using mosaico_provider::AgeState;
+    if (rendered.sameFace(badge)) return;
+    rendered=badge;
+    if (badge.state==AgeState::AgedMinutes) {
+        const auto value=badge.text();
+        rightText(text,slot.right,slot.y,slot.w,slot.pitch,value.data(),mosaico_api_credit::DimOrange);
+    }
+    hidden(icon,badge.state!=AgeState::FreshHourglass);
+    hidden(text,badge.state!=AgeState::AgedMinutes);
+}
+void CodexMicroView::renderProviderAges(uint64_t nowUs) {
+    using namespace mosaico_provider;
+    _providerAgeNextUs=UINT64_MAX;
+    const auto draw=[&](ProviderAgeWidget& widget,AgeSlot slot,const AgeAnchor& anchor) {
+        const auto badge=anchor.badge(nowUs);
+        widget.render(slot,badge);
+        _providerAgeNextUs=std::min(_providerAgeNextUs,badge.nextChangeUs);
+    };
+    // FOLLOW / Codex is directly under the AGY/DUAL panels rather than in
+    // its own container. Hide it explicitly when either overlay is shown.
+    const bool dual=_locked && !lv_obj_has_flag(_lockDual,LV_OBJ_FLAG_HIDDEN);
+    const bool agyFollow=_locked && !lv_obj_has_flag(_lockFollowAgy,LV_OBJ_FLAG_HIDDEN);
+    if (!_locked || dual || agyFollow) _followCodexAge.render(followCodexAge,{});
+    if (!_locked) draw(_awakeAge,awakeAge,_showAgy?_agyAgeAnchor:_codexAgeAnchor);
+    else if (dual) {
+        draw(_dualCodexAge,dualCodexAge,_codexAgeAnchor);
+        draw(_dualAgyAge,dualAgyAge,_agyAgeAnchor);
+    } else if (agyFollow) draw(_followAgyAge,followAgyAge,_agyAgeAnchor);
+    else draw(_followCodexAge,followCodexAge,_codexAgeAnchor);
 }
 
 // Settings reuse LVGL's input/render loop; callbacks only enqueue RAM changes.
@@ -2258,6 +2307,10 @@ void CodexMicroView::refreshQuota(uint32_t now) {
     const uint32_t timeColor = lockResetKnown ? (_quota->stale ? dimCachedColor(Cyan) : Cyan) : Gray;
     setIcon(_lockResetIcon, Icon::Hourglass, timeColor); setText(_lockResetTime, lockReset, timeColor);
     refreshProviderQuota(epoch,displayKnown);
+    const auto ageNowUs=static_cast<uint64_t>(esp_timer_get_time());
+    _codexAgeAnchor.observe(mosaico_provider::codexAgeSample(*_quota),ageNowUs);
+    _agyAgeAnchor.observe(mosaico_provider::agyAgeSample(*_quota),ageNowUs);
+    renderProviderAges(ageNowUs);
     // Latch only after both dashboard and lock widgets have consumed the cache.
     _firstQuotaLockGate.quotaRendered(lockKnown);
 }
@@ -2677,6 +2730,12 @@ void CodexMicroView::update(const CodexMicroState& state) {
         _shiftPending = true;
     } else if (!_locked) {
         if (_page == Page::History) refreshHistory();
+    }
+    // Deadline comparison on an already-running GUI refresh only. Never arm
+    // a timer: after light sleep a single refresh paints the current minute.
+    if (_providerAgeNextUs!=UINT64_MAX) {
+        const auto ageNowUs=static_cast<uint64_t>(esp_timer_get_time());
+        if (ageNowUs>=_providerAgeNextUs) renderProviderAges(ageNowUs);
     }
     if (!_locked && GetHAL().millis() - _batteryReadTick >= 5000) refreshBattery(GetHAL().millis());
     applyBurnInShift(touching);

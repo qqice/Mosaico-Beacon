@@ -20,6 +20,7 @@
 #include "credit_takeover.h"
 #include "quota_wake_reel.h"
 #include "ota_reel_model.h"
+#include "quota_provider_view.h"
 #include "view_transition_snapshot.h"
 
 namespace view {
@@ -81,6 +82,7 @@ private:
     void showQuotaProvider();
     void showLockProvider();
     void refreshProviderQuota(uint64_t codexEpoch, bool codexKnown);
+    void renderProviderAges(uint64_t nowUs);
     uint64_t providerEpoch() const;
     static void wifiFieldEvent(lv_event_t* event);
     static void wifiKeyboardEvent(lv_event_t* event);
@@ -233,6 +235,16 @@ private:
     };
     std::array<ProviderRow,2> _agyRows{}, _followAgyRows{};
     std::array<ProviderRow,3> _dualRows{};
+    struct ProviderAgeWidget {
+        lv_obj_t* icon = nullptr;
+        lv_obj_t* text = nullptr;
+        mosaico_provider::AgeBadge rendered{};
+        void init(lv_obj_t* parent, mosaico_provider::AgeSlot slot);
+        void render(mosaico_provider::AgeSlot slot, const mosaico_provider::AgeBadge& badge);
+    };
+    ProviderAgeWidget _awakeAge, _dualCodexAge, _dualAgyAge, _followCodexAge, _followAgyAge;
+    mosaico_provider::AgeAnchor _codexAgeAnchor, _agyAgeAnchor;
+    uint64_t _providerAgeNextUs = UINT64_MAX;
     bool _showAgy = false, _lockedAgy = false;
     uint8_t _agyGroup = 0, _lockedAgyGroup = 0, _agyKnownMask = 0;
     lv_obj_t* _historyPage = nullptr;

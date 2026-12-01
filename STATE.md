@@ -28,19 +28,19 @@ ESP-Mosaico（ESP32-S31）硬件监看 Codex、Antigravity 额度、历史和会
 - AGY 冷启先出现临时未登录，再从钥匙串加载未过期凭据并完成本地 OAuth；短暂登录提示不再中断采样，若退出或超时且没有有效样本仍暂停。调度状态持久化脱敏结果、起始时间和延迟，兼容旧 v1。
 - SOC：可信原生 `85%`；脱钩且有同会话可信 RM/满充锚点时仅 UI 显示 RawCC `~42%`；无锚点、计数异常或持续低压与估值冲突显示 `3.62V`，仍提示充电。BLE 只报原生可信百分比；原始诊断及 OTA/NAND 门槛不变。
 - BQ 冷重配等 ≥10 秒外部供电证据（USB 枚举且非放电，或瞬时/均值均为正充电）；下一次既有无线电空闲检查再试。热态全 profile 匹配照常跳过；被拒的未入 CFG 事务须验证已重新 SEALED，否则终止。真实 63 点回放全程为电压，第 5 点锁存。
+- `quota-age-ui-preview`：DUAL、FOLLOW、点亮额度页按供应商独立显示年龄；<60 s 用蓝青沙漏，之后用暗橙分钟数（上限 `30m+`），未知隐藏。仅用既有缓存及单调时钟，不增网络/唤醒；未合并、发布或上板。
 
 ## 4. 最小验证命令
 在仓库根目录使用有 `pyserial` 的 Python（可用 ESP-IDF venv）；macOS 用 `python3`，Windows 在已激活的 venv 中用 `python` 替代：
 ```sh
 python3 -m unittest discover -s tools -p test_mosaico_gauge_trust.py
+python3 -m unittest discover -s tools -p test_mosaico_quota_age.py
 python3 -m unittest discover -s tools -p test_mosaico_provider_view.py
 python3 -m unittest discover -s tools -p test_mosaico_locked_refresh.py
 python3 -m unittest discover -s tools -p test_mosaico_settings_console.py
 ```
 编译器按 `CXX`（可执行文件名或路径）、`PATH` 中的 `riscv32-esp-elf-g++`、`IDF_TOOLS_PATH` 下的工具目录、`~/.espressif/tools`、Windows 的 `C:\Espressif\tools` 顺序查找。
-macmini：ESP-IDF Python 3.13.5、自动发现的 RISC-V GCC 15.2.0，三组 2/6/8 项全通过；Windows 历史记录为改动前额度界面 2 项通过，本轮未在 Windows 重跑。
-这些检查不等同于完整固件构建或上板验收。
-AGY 心跳分支在 macmini 实测：AGY 17、quota service 13、provider view 2 项均通过；Command Line Tools Python 另跑 AGY 17 项通过。
+macmini 配额年龄分支：C++17 年龄 4、provider 2、locked 6、settings 8、gauge 9 项均通过；ESP-IDF v6.1.1 S31 dual-v2 完整构建通过。AGY 心跳历史回归 17/13/2 项通过；均不等同于上板验收。
 AGY 主动刷新分支在 macmini：默认 Python 3.15.2 与 CLT Python 3.9.6 均通过刷新 17、AGY 18、quota service 13 项；PTY 单测只用本地假子进程。
 
 ## 5. 已知坑点与当前阻塞项
