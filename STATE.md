@@ -15,12 +15,12 @@ ESP-Mosaico（ESP32-S31）硬件监看 Codex、Antigravity 额度、历史和会
 - `repos.json` 已固定 `qqice/microlink@c0d9ef69`，取代 `patches/microlink-idf61.patch`；整树 `a169a1e` 与旧补丁逐字节一致，`fetch_repos.py` 继续应用其余两份补丁。
 
 ## 3. 当前已完成进度
-- Windows 迁移基线 `b4f9fd9` 留在 `backup/pre-orca-migration`；`aeffb76`、`b4f9fd9` 忽略私有与临时文件，不自动复制到其他 Worktree。
-- `a0ad990`、`74c4f05`、`531cd40`：首份新额度唤醒转轮、引用文本边界和 OTA 数字进度。
-- `17eac3a`、`d8a5280`、`55735bf`：Mac 钥匙串赠金采集、Credits 旁余额显示、app-server 管道回收。
-- `28f7a17`、`aaba4e6`：兼容 v2 的 v3 多来源服务、Codex/AGY 额度页、DUAL/FOLLOW 可保存锁屏。
-- 最近部署记录：R89 在 ota_1 验收为 VALID、R88 留在 ota_0；Mac Orca CLI 双窗口供数已验证（本轮未重查设备或服务）。
-- 主机设置支持 `lock_view_follow`、`smart_keepalive`；锁屏 BLE 断言对齐 `gaugeHold`，两套离线测试动态发现 GCC。
+- R90 终版实机验收通过：固件源码基线 `origin/main` `9b98927`；App `0.13.96-r90-keepalive`，3,359,392 字节，SHA256 `05c587847130b28c353f56558e96506cbf391d8ef3b7088a5068c8f770cf66bb`。
+- Windows `COM12` 上的设备经自建 DERP + HTTP Keep-Alive 完成 R89→R90 差分 OTA（1,238,171 字节 / 303 块）；开机后 `ota_0` 为 `VALID`，`ota_1` 保留 R89。
+- 开机运行态 `heap_free=13.07MB`、`internal_free=84KB`、`internal_largest=64KB`；`bq27220` 25 字段与额度供数正常。Windows USB OTA 已移除冗余电源确认参数。
+- 4 台自建 DERP 均已升级至 `derper v1.104.7`，并通过 `tailscale debug derp` 验收：`900 Tencent-GZ-Rich`（低延迟主力，约 9–13 ms）、`901 Ali-SZ`、`902 Ali-HK`（`aliyun.hk.qqice.de`，Let’s Encrypt 自动续签）、`903 Tencent-KR`（`tencent.kr.qqice.de`，systemd + Let’s Encrypt 自动续签）。
+- 先前临时子 worktree 已清理；正在准备首批独立 MicroLink 上游 PR（A01/A02/A03），本轮仅推送 fork 分支与编写草案。
+- 保留 Windows 迁移基线 `b4f9fd9`（`backup/pre-orca-migration`）；主机设置支持 `lock_view_follow`、`smart_keepalive`。
 
 ## 4. 最小验证命令
 在仓库根目录使用有 `pyserial` 的 Python（可用 ESP-IDF venv）；macOS 用 `python3`，Windows 在已激活的 venv 中用 `python` 替代：
@@ -40,21 +40,9 @@ macmini：ESP-IDF Python 3.13.5、自动发现的 RISC-V GCC 15.2.0，三组 2/6
 - AGY 现用 Mac Orca CLI 的状态栏；Chat/ACP 未验证可上报额度，无新快照时会老化，不能把它当主动轮询。
 - MicroLink 迁移验证：75 项中 72 通过，3 项旧基线夹具失败已对照复现（DERP event trace 两项、Tailnet startup budget 一项）；不修改它们。
 
-## 6. macmini 首次完整 S31 OTA 候选构建
-- 固件源码基线 `89fff13`，ESP-IDF `v6.1.1`（`051e4c4`），RISC-V GCC 15.2.0。SPI 同时固定 v6.1/v6.1.1 的 SHA 和独立锚点；依赖校验在临时 Git index 中验证已声明的新增文件并拒绝额外漂移。
-- 从仓库根目录运行；本次将 `89fff13` 用 `git archive` 解到 `$src`，按 `repos.json` 链接仓库内已校验的依赖，避免构建改写主工作树的组件锁文件。
-```sh
-base="$PWD/.artifacts/mosaico/macmini-v6.1.1"; src="$base/src"
-source "$HOME/.espressif/tools/activate_idf_051e4c4.sh"
-unset IDF_SKIP_DEPS
-python3 fetch_repos.py
-printf '%s\n' 'CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.ota6m.proposal.csv"' 'CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y' > "$base/sdkconfig.ota-dual-v2.defaults"
-IDF_PY_BUILD_JOBS=2 CMAKE_BUILD_PARALLEL_LEVEL=1 /usr/bin/time -p python3 "$IDF_PATH/tools/idf.py" --preview -C "$src/boards/mosaico" -B "$base/build" -DIDF_TARGET=esp32s31 "-DSDKCONFIG=$base/sdkconfig" "-DSDKCONFIG_DEFAULTS=$src/boards/mosaico/sdkconfig.defaults;$base/sdkconfig.ota-dual-v2.defaults" "-DPROJECT_VER=0.13.96-macmini-89fff13" build
-```
-- 拉取校验、构建均退出 0；构建耗时 124.47 秒。应用 `$base/build/Stopwatch-Mosaico.bin`（3,511,152 字节），SHA256 `1cc3d2842c79e9be2127d456dfcdbaa0f732c2ce28495a333173c81e4ff8e4c3`；S31、PSRAM-XIP、回滚配置、6 MiB 双槽及烧录产物已离线核验，见 `$base/build.log` 和 `$base/artifact-verification.txt`。
-- Mac 曾发布较早的签名候选 `0.13.96-macmini-89fff13`（R90）；HTTP 401/200、完整镜像及 R89→R90 差分重放均通过，R89 已备份。旧固件经 DERP 逐块新建 TCP，实机差分在 74% 因 TCP 重试超时中止；当时未观察到服务重启，OTA 仅监听 Tailnet，Mac 与设备不在同一 LAN。终版合并包含 Wave 1–3、连接复用与等价 MicroLink pin；终版候选上线与 `ota_0 VALID` 实机结果以独立验收记录为准，不要使用整套 `flash_args`。
-- USB CDC：`python3 tools/mosaico_ota_update.py --port COM12`；maintenance 加 `--maintenance-sha <SHA256> --expected-version <版本>`，`--log <新文件>` 可选且独占写入。旧供电参数仅兼容保留；UART 不给板供电。
-- Wave 1 P0（`2f59e2e`、`80d2329`）：清理假 TTL、手动 OTA 死 API、文本夹具与死抓包装载器；保留验签、USB 会话及 Flash 检查、旧 `autoinstall` 读取。macmini IDF v6.1.1 S31 完整构建退出 0（121.88 秒，日志 `.artifacts/mosaico/wave1/build.log`）；102 项通过、1 项缺私有 CST92xx 参考而跳过。未签名、未发布或上板。
-- Wave 2 P1：移除历史实验前向写入/签名和两个 quota 薄层；保留正常遥测与 `normal_mah` 两字段。旧 GSJ2/GSJ3/GCT1/GCC1 只读识别，`debug gauge-legacy-recovery restore CONFIRM` 仅 CDC 单次恢复可信旧记录；GCC1 必须与 GCT1 配对，损坏/未知保持阻断。IDF v6.1.1 S31 dual-v2 完整构建退出 0（121.82 秒），App 3,510,784→3,358,576 字节；179 项测试全过，证据 `.artifacts/mosaico/wave2/final-build/verification.txt`。未发布或上板。
-- Wave 3 P2（构建基线 `f19ea0e`）：已退役 S3、网页 demo、一次性 ROM 迁移和 detools 非构建资料；保留 App Server 桥接、S31 overlays 与台架。5 项固定依赖校验、224 项单测、ASan/UBSan 差分 harness 全过；IDF v6.1.1 S31 dual-v2 完整构建 120.38 秒，`0.13.96-wave3` 为 3,358,544 字节，SHA256 `df74b5d6204990fefc73be2b79e897c9c0d29439c91e5278c3895157b709802c`，产物与证据在 `.artifacts/mosaico/wave3/verified/`。未签名、发布或上板。
-- `ota-keepalive`（`6db083c`）已快进合入 `main`：Tailnet/LAN 的 OTA 顺序复用一条 HTTP 连接，断连后按原三次尝试上限重拉同一分块；Mac 服务已支持 HTTP/1.1，无需修改。148 项单测全过（含 5 项真实 localhost TCP 用例），macmini ESP-IDF v6.1.1 的 S31 dual-v2 完整构建退出 0（121.17 秒）；未发布或上板，DERP 实机提速待测。
+## 6. S31 OTA 构建与恢复
+- macmini 使用 ESP-IDF `v6.1.1`（`source "$HOME/.espressif/tools/activate_idf_051e4c4.sh"`）、RISC-V GCC 15.2.0；`python3 fetch_repos.py` 校验固定依赖。S31 双槽使用 `partitions.ota6m.proposal.csv` 并启用 `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`。
+- OTA 顺序复用 HTTP 连接，断连后按原三次尝试上限重拉同一分块；`6db083c` 的 148 项单测（含 5 项 localhost TCP 用例）及 S31 完整构建已通过。勿使用整套 `flash_args` 做应用 OTA。
+- USB CDC：`python3 tools/mosaico_ota_update.py --port COM12`；maintenance 加 `--maintenance-sha <SHA256> --expected-version <版本>`；`--log <新文件>` 可选且独占写入。UART 不给板供电。
+- 旧 GSJ2/GSJ3/GCT1/GCC1 只读识别；`debug gauge-legacy-recovery restore CONFIRM` 仅 CDC 单次恢复可信旧记录。GCC1 必须与 GCT1 配对，损坏或未知时保持阻断。
+- Wave 1–3 构建和测试证据在 `.artifacts/mosaico/wave{1,2,3}/`；Wave 3 保留 App Server 桥接、S31 overlays 与台架。
