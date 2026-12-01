@@ -2592,7 +2592,13 @@ void SerialDebug::printStatus()
     char batteryLevel[8] = "null";
 #ifdef MOSAICO_BOARD
     const auto battery = GetHAL().batteryDisplay();
-    if (battery.percent) std::snprintf(batteryLevel,sizeof(batteryLevel),"%u",unsigned(*battery.percent));
+    const auto source = battery.level.source;
+    if (source == mosaico_gauge_trust::Source::Hardware)
+        std::snprintf(batteryLevel,sizeof(batteryLevel),"%u",unsigned(*battery.level.percent));
+    debugPrintf("DBG STATUS battery_source=%s battery_mv=%u\r\n",
+        source == mosaico_gauge_trust::Source::Hardware ? "hw" :
+        source == mosaico_gauge_trust::Source::SoftwareEstimated ? "sw_rawcc" : "voltage",
+        unsigned(battery.level.voltageMv));
     const char* charging = battery.charging.has_value() ? onOff(*battery.charging) : "null";
 #else
     std::snprintf(batteryLevel,sizeof(batteryLevel),"%u",unsigned(GetHAL().getBatteryLevel()));

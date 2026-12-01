@@ -1683,20 +1683,16 @@ void CodexMicroView::refreshBattery(uint32_t now) {
     _externalPowerReady = MosaicoOta::manualInstallPowerSafe(telemetry, tud_mounted(), critical);
     if (!_locked) renderOtaAction();
     _batterySeen = true;
-    _batteryValid = display.percent.has_value();
-    const unsigned percent = display.percent.value_or(0); // ignored by icons when invalid
+    _batteryValid = display.level.percent.has_value();
+    const unsigned percent = display.level.percent.value_or(0); // ignored by icons when invalid
     char text[32];
-    if (_batteryValid) std::snprintf(text,sizeof(text),"%u%%",percent);
-    else if (display.voltageMv) std::snprintf(text,sizeof(text),"%s %u.%02uV",
-        display.chargeSoon ? "CHARGE" : "?", unsigned(display.voltageMv / 1000),
-        unsigned(display.voltageMv % 1000 / 10));
-    else std::snprintf(text,sizeof(text),"?");
+    display.level.format(text,sizeof(text),display.chargeSoon);
     const uint32_t color = display.chargeSoon ? Orange : _batteryValid ? levelColor(percent * 100) : Gray;
     const auto* font = display.chargeSoon ? &lv_font_montserrat_14 : &lv_font_montserrat_20;
     if (_locked) {
         setIcon(_lockDualBattery,Icon::BatteryCompact,display.chargeSoon || _batteryValid ? color : ProviderUnknown,
             percent,_batteryValid);
-        lv_label_set_text(_lockDualBatteryText,_batteryValid || !display.voltageMv ? "" : text);
+        lv_label_set_text(_lockDualBatteryText,display.level.source == mosaico_gauge_trust::Source::Hardware ? "" : text);
         lv_obj_set_style_text_color(_lockDualBatteryText,lv_color_hex(color),0);
         hidden(_lockDualBolt,!showBolt);
         // FOLLOW has no separate bolt; retain charging indication in its row.

@@ -32,6 +32,7 @@
 #include "mosaico_gauge_model.h"
 #include "mosaico_gauge_trust.h"
 #include "mosaico_official_gauge.h"
+#include "usb_console.h"
 #include "mosaico_fcc_limit_journal_codec.h"
 #include "mosaico_ocv_diagnostic_model.h"
 #include "mosaico_threshold_audit_model.h"
@@ -301,6 +302,8 @@ int16_t battery_raw_ma = 0;
 int64_t battery_sample_us = 0;
 Hal::BatteryTelemetry battery_telemetry;
 mosaico_gauge_trust::Guard gauge_trust; // battery_mutex; presentation only
+mosaico_gauge_trust::ColdReloadGate cold_reload; // transaction -> battery lock order
+uint16_t boot_gauge_capacity = 0; // preserve selection across a proven no-CFG deferral
 int64_t display_sample_us = 0, display_reload_us = 0;
 portMUX_TYPE touch_mux = portMUX_INITIALIZER_UNLOCKED;
 Hal::TouchPoint cached_touch;
@@ -659,14 +662,15 @@ void sample_battery_locked(bool refresh = false)
     // failed capacity/status read cannot leave apparently fresh cached values.
     Hal::BatteryTelemetry sample;
     uint16_t soc = 0, current = 0, average = 0;
-    bool core = gauge_word(0x2c, soc);
-    core &= gauge_word(0x08, sample.voltageMv);
-    core &= gauge_word(0x0c, current);
-    core &= gauge_word(0x14, average);
+    const bool socRead = gauge_word(0x2c, soc);
+    bool power = gauge_word(0x08, sample.voltageMv);
+    power &= gauge_word(0x0c, current);
+    power &= gauge_word(0x14, average);
     bool capacities = gauge_word(0x10, sample.remainingMah);
     capacities &= gauge_word(0x12, sample.fullMah);
     capacities &= gauge_word(0x3c, sample.designMah);
-    bool status = gauge_word(0x3a, sample.operationStatus);
+    const bool operationRead = gauge_word(0x3a, sample.operationStatus);
+    bool status = operationRead;
     status &= gauge_word(0x0a, sample.batteryStatus);
     status &= gauge_word(0x2e, sample.stateOfHealth);
     status &= gauge_word(0x2a, sample.cycleCount);
@@ -677,7 +681,8 @@ void sample_battery_locked(bool refresh = false)
     sample.reportedSoc = static_cast<uint8_t>(soc);
     sample.currentMa = static_cast<int16_t>(current);
     sample.averageCurrentMa = static_cast<int16_t>(average);
-    sample.valid = core && status && soc <= 100 && sample.voltageMv >= 2000 && sample.voltageMv <= 5000;
+    sample.valid = socRead && power && status && soc <= 100 && sample.voltageMv >= 2000 && sample.voltageMv <= 5000;
+    sample.powerReadValid = power && operationRead && sample.temperatureValid;
     sample.capacityValid = capacities && sample.designMah > 0 && sample.fullMah > 0 &&
                            sample.remainingMah <= sample.fullMah;
     // Conservative nominal consistency only: 65 physical mAh, sane capacity
@@ -1943,19 +1948,28 @@ Hal::BatteryDisplay Hal::batteryDisplay(bool sample)
         gauge_trust.invalidate();
     }
     if (sample) sample_battery_locked();
-    if (!battery_sample_us || battery_sample_us < display_reload_us ||
-        esp_timer_get_time() - battery_sample_us >
+    if (!battery_sample_us || esp_timer_get_time() - battery_sample_us >
             int64_t(mosaico_gauge_trust::Guard::MaxGapMs) * 1000) return {};
     const auto& t = battery_telemetry;
+    // A missing SOC/status read does not erase an independently read voltage.
+    const auto voltage = t.voltageMv >= 2000 && t.voltageMv <= 5000 ? t.voltageMv : uint16_t(0);
+    const auto charging = (t.valid || t.powerReadValid) ? std::optional<bool>(t.currentMa > 3) : std::nullopt;
+    if (battery_sample_us < display_reload_us)
+        return {{mosaico_gauge_trust::Source::VoltageFallback,std::nullopt,voltage},charging,false};
     if (battery_sample_us != display_sample_us) {
         display_sample_us = battery_sample_us;
+        const auto usb = mosaico_console_usb_snapshot();
+        cold_reload.observe(uint64_t(battery_sample_us)/1000, t.powerReadValid &&
+            mosaico_gauge::bootReloadPhysical(t.operationStatus,t.voltageMv,t.temperatureDeciK,t.currentMa,t.averageCurrentMa),
+            t.currentMa,t.averageCurrentMa,usb.effective_active,usb.unmounts);
         gauge_trust.observe({uint64_t(battery_sample_us) / 1000, t.designMah, t.remainingMah,
             t.rawCoulombMah, t.voltageMv, t.currentMa, t.averageCurrentMa, t.reportedSoc,
-            t.valid, t.nominalConfigured && !t.knownSafetyCalibrationMismatch,
-            t.rawCoulombValid, bool(t.batteryStatus & 0x0200)}); // BatteryStatus.FC
+            t.valid, t.nominalConfigured && !t.knownSafetyCalibrationMismatch && !cold_reload.needsPower(),
+            t.rawCoulombValid, bool(t.batteryStatus & 0x0200), t.fullMah}); // BatteryStatus.FC
     }
-    if (!t.valid) return {};
-    return {gauge_trust.percent(), t.voltageMv, t.currentMa > 3, gauge_trust.chargeSoon()};
+    auto level = gauge_trust.reading();
+    level.voltageMv = voltage;
+    return {level, charging, gauge_trust.chargeSoon()};
 }
 
 bool Hal::isBatteryCharging(bool strict)
@@ -2680,10 +2694,37 @@ bool Hal::gaugeModeAudit(char* out, size_t len)
 }
 
 namespace {
-bool gauge_official_apply_locked(uint16_t capacity, char* details, size_t size, bool strictFcc = false)
+uint64_t refresh_cold_power_locked()
+{
+    uint16_t op=0,mv=0,temp=0,current=0,average=0;
+    const bool read = gauge && gauge_word(0x3a,op) && gauge_word(0x08,mv) && gauge_word(0x06,temp) &&
+        gauge_word(0x0c,current) && gauge_word(0x14,average);
+    const int16_t i=static_cast<int16_t>(current), avg=static_cast<int16_t>(average);
+    const auto usb = mosaico_console_usb_snapshot();
+    const uint64_t now = uint64_t(esp_timer_get_time())/1000;
+    cold_reload.observe(now,read&&mosaico_gauge::bootReloadPhysical(op,mv,temp,i,avg),
+                        i,avg,usb.effective_active,usb.unmounts);
+    return now;
+}
+
+bool boot_cold_write_allowed(uint16_t control)
+{
+    const auto now = refresh_cold_power_locked();
+    return cold_reload.authorizeBoot(now,control == 0x0090);
+}
+bool restore_cold_write_allowed(uint16_t)
+{
+    const auto now = refresh_cold_power_locked();
+    return cold_reload.ready(now);
+}
+
+enum class OfficialApply { Verified, DeferredForPower, Failed };
+
+OfficialApply gauge_official_apply_locked(uint16_t capacity, char* details, size_t size,
+                                         bool strictFcc, MosaicoGaugeWriteGate gate)
 {
     using namespace mosaico_gauge;
-    const auto official = mosaico_official_gauge_apply(gauge, capacity);
+    const auto official = mosaico_official_gauge_apply(gauge, capacity, gate);
     const bool applied = official.success;
     uint16_t operation=0, dc=0, fcc=0;
     bool capacityRead = gauge_word(0x3c, dc) && gauge_word(0x12, fcc);
@@ -2699,14 +2740,14 @@ bool gauge_official_apply_locked(uint16_t capacity, char* details, size_t size, 
     if (verified) {
         // Equivalent runtime selection only: do not write NVS or revive old gates.
         if (capacity == 65) normal_gauge_target = 65;
-        return true;
+        return OfficialApply::Verified;
     }
     // Official create failure may leave access open. Do not repeat profile apply,
     // use old cold/tx gates, or write SOC. Cleanup only when status proves need.
     bool cleanup = observed;
     if (observed && (operation & 0x0400)) {
         // A failed/unknown vendor exit ACK is still an attempt: never resend.
-        cleanup = !official.exitAttempted && gauge_exit_config(true);
+        cleanup = !official.powerDeferred && !official.exitAttempted && gauge_exit_config(true);
     }
     uint16_t cleanupOperation=0;
     const bool cleanupObserved = gauge_word(0x3a, cleanupOperation);
@@ -2722,10 +2763,16 @@ bool gauge_official_apply_locked(uint16_t capacity, char* details, size_t size, 
     }
     if (cleanupObserved && ((cleanupOperation >> 1) & 3) != 3) cleanup = false;
 
-    std::snprintf(details, size, "boot_official_failed_no_retry apply=%u cleanup=%u op=%04x dc=%u fcc=%u exit_try=%u seal_try=%u",
-                  applied, cleanup, cleanupOperation, dc, fcc, official.exitAttempted, official.sealAttempted);
+    // A blocked pre-CFG operation is retryable only after proving the
+    // gauge was returned to initialized SEALED; failed cleanup is terminal.
+    if (official.powerDeferred && cleanup && configExitAccepted(cleanupOperation)) {
+        std::snprintf(details,size,"boot_cold_reprovision_deferred_on_discharge");
+        return OfficialApply::DeferredForPower;
+    }
+    std::snprintf(details, size, "boot_official_failed_no_retry apply=%u cleanup=%u op=%04x dc=%u fcc=%u exit_try=%u seal_try=%u power_block=%u",
+                  applied, cleanup, cleanupOperation, dc, fcc, official.exitAttempted, official.sealAttempted, official.powerDeferred);
     // Failure is visible in the reason, but must not gate UI or OTA recovery.
-    return false;
+    return OfficialApply::Failed;
 }
 struct CapacityTestState {
     bool possiblyChanged=false, restoreAttempted=false;
@@ -2805,8 +2852,13 @@ bool capacity_restore_locked(char* details,size_t size)
         normal_gauge_target=65;
         std::snprintf(details,size,"%s",capacity_test.outcome);return true;
     }
+    if(!cold_reload.ready(uint64_t(esp_timer_get_time())/1000) ||
+       !cold_reload.ready(refresh_cold_power_locked())) {
+        std::snprintf(details,size,"restore_pending_wait_stable_external_power");
+        return false;
+    }
     capacity_test.restoreAttempted=true;
-    const bool ok=gauge_official_apply_locked(65,details,size,true);
+    const bool ok=gauge_official_apply_locked(65,details,size,true,restore_cold_write_allowed)==OfficialApply::Verified;
     capacity_test.restorePending=!ok;
     if(ok)capacity_test.possiblyChanged=false;
     capacity_test.outcome=ok?"restored65_verified":"restore65_failed_no_retry";
@@ -2899,6 +2951,15 @@ Hal::GaugeBootReloadStatus Hal::gaugeBootReload(char* reason, size_t reasonSize)
         return gauge_boot_info.status;
     }
     if(!lease.held)return finish(Status::Deferred,"boot_deferred_ota_storage_lease");
+    {
+        std::lock_guard<std::mutex> battery(battery_mutex);
+        // Once mismatched, wait with standard reads only, not repeated
+        // unseal/profile verification or configuration transactions.
+        if(cold_reload.needsPower()) {
+            const auto now=refresh_cold_power_locked();
+            if(!cold_reload.checkProfile(now,false))return finish(Status::Deferred,"boot_cold_reprovision_deferred_on_discharge");
+        }
+    }
     // Capture only initialized pre-write evidence. Deferred retries may refresh
     // it while no reload has been attempted; diagnostic failure never gates reload.
     {
@@ -2938,6 +2999,11 @@ Hal::GaugeBootReloadStatus Hal::gaugeBootReload(char* reason, size_t reasonSize)
         return finish(Status::Skipped,"boot_official_security_unknown_or_not_idle_no_keys");
     if(!(admissionOperation&0x0020))
         return finish(Status::Deferred,"boot_official_deferred_initcomp");
+    const auto deferForPower = [&]() {
+        cold_reload.defer();
+        gauge_trust.invalidate();
+        return finish(Status::Deferred,"boot_cold_reprovision_deferred_on_discharge");
+    };
     if(security==2) {
         // Cold POR defaults to UNSEALED. Admit only the identified factory RAM
         // pair, never arbitrary open access or a partially configured profile.
@@ -2951,23 +3017,26 @@ Hal::GaugeBootReloadStatus Hal::gaugeBootReload(char* reason, size_t reasonSize)
             return finish(Status::Deferred,"boot_official_deferred_factory_physical");
         if(!gauge_identity())
             return finish(Status::Deferred,"boot_official_deferred_factory_identity");
+        const auto now=refresh_cold_power_locked();
+        if(!cold_reload.checkProfile(now,true))return deferForPower();
     }
-    // Deferred probes neither consume the experimental arm nor spend the one
-    // hardware attempt. SEALED keeps its existing normal admission policy.
-    const bool armed130=capacity_consume_once();
-    uint16_t capacity=65;
-    if(armed130) {
+    // Preserve any consumed experimental arm across a proven no-CFG deferral.
+    if(!boot_gauge_capacity) {
+        const bool armed130=capacity_consume_once();
+        boot_gauge_capacity=65;
+        if(armed130) {
 #if MOSAICO_GAUGE_USE_PREVIOUS_PROFILE
-        capacity_test.outcome="previous_profile_refused130_default65";
+            capacity_test.outcome="previous_profile_refused130_default65";
 #else
-        uint16_t dc=0,fcc=0;
-        // Cold gauge RAM may have returned to its known factory pair. The
-        // arm command required65; cold admission accepts only these two pairs.
-        if(capacity_safe_locked(dc,fcc)&&((dc==65&&fcc==65)||
-           (dc==FactoryMah&&fcc==FactoryMah)))capacity=130;
-        else capacity_test.outcome="arm_preflight_failed_default65";
+            uint16_t dc=0,fcc=0;
+            // The arm command required65; cold admission accepts only these two pairs.
+            if(capacity_safe_locked(dc,fcc)&&((dc==65&&fcc==65)||
+               (dc==FactoryMah&&fcc==FactoryMah)))boot_gauge_capacity=130;
+            else capacity_test.outcome="arm_preflight_failed_default65";
 #endif
+        }
     }
+    const uint16_t capacity=boot_gauge_capacity;
     if(capacity==130) {
         // Mark before the first potentially submitted write, including failures.
         capacity_test.possiblyChanged=true;
@@ -2977,7 +3046,17 @@ Hal::GaugeBootReloadStatus Hal::gaugeBootReload(char* reason, size_t reasonSize)
     }
     char details[128]{};
     gauge_boot_info.attempted = true; // Latch before vendor can submit its first write; never replay failures.
-    const bool verified=gauge_official_apply_locked(capacity,details,sizeof(details),capacity==130);
+    const auto result=gauge_official_apply_locked(capacity,details,sizeof(details),capacity==130,boot_cold_write_allowed);
+    if(result==OfficialApply::DeferredForPower) {
+        if(capacity==130) {
+            capacity_test.possiblyChanged=false;
+            capacity_test.restorePending=false;
+        }
+        gauge_boot_info.attempted=false; // blocked before 0090, reseal proven
+        return deferForPower();
+    }
+    const bool verified=result==OfficialApply::Verified;
+    if(verified)cold_reload.verified();
     if(capacity==130)capacity_test.outcome=verified?"applied130_restore_pending":"apply130_failed_restore_pending";
     return finish(verified?Status::Applied:Status::Skipped,
                   verified?(capacity==130?"boot_capacity130_verified_restore_pending":"boot_official_profile_verified_sealed_native_capacity"):details);

@@ -29,7 +29,7 @@ class Capacity130Tests(unittest.TestCase):
         previous,profile=official.profiles()
         self.assertEqual(len(profile),26)
         self.assertIn('if (capacity != 65 && capacity != 130)',source)
-        self.assertIn('if (capacity != 65) return {false, false, false};',source)
+        self.assertIn('if (capacity != 65) return {};',source)
         assignments=re.findall(r'selected\.(\w+) = (\w+);',source)
         self.assertEqual(assignments,[('full_charge_cap','capacity'),('design_cap','capacity')])
         changed=profile|{name:130 for name,_ in assignments}
@@ -55,7 +55,7 @@ class Capacity130Tests(unittest.TestCase):
                     ('capacity_test.restorePending=true','gauge_official_apply_locked('),
                     ('capacity_test.deadlineUs=','gauge_official_apply_locked(')]:
             self.assertLess(boot.index(a),boot.index(b))
-        helper=function(source,'bool gauge_official_apply_locked(')
+        helper=function(source,'OfficialApply gauge_official_apply_locked(')
         self.assertIn('if (capacity == 65) normal_gauge_target = 65;',helper)
         self.assertNotIn('normal_gauge_target = 130',source)
         self.assertNotIn('capacity_test', (ROOT/'main/ota/mosaico_ota.cpp').read_text())
@@ -69,7 +69,7 @@ class Capacity130Tests(unittest.TestCase):
         cxx=compiler()
         if not cxx:self.skipTest('target compiler unavailable')
         source=HAL.read_text(encoding='utf8')
-        names=['bool gauge_official_apply_locked(', 'esp_err_t capacity_arm_read(', 'bool capacity_arm_write(',
+        names=['OfficialApply gauge_official_apply_locked(', 'esp_err_t capacity_arm_read(', 'bool capacity_arm_write(',
                'bool capacity_consume_once(', 'bool gauge_official_sealed_locked(', 'bool capacity_safe_locked(', 'bool capacity_restore_locked(',
                'void Hal::gaugeCapacityTestPoll(', 'bool Hal::gaugeCapacityTest(',
                'Hal::GaugeBootReloadStatus Hal::gaugeBootReload(']
@@ -105,16 +105,27 @@ constexpr int ESP_OK=0,ESP_FAIL=-1,ESP_ERR_NVS_NOT_FOUND=-2,NVS_READONLY=0,NVS_R
 constexpr int ESP_RST_POWERON=1;
 struct Lease {bool held;};
 struct Fixture {
+ using MosaicoGaugeWriteGate=bool (*)(uint16_t);
+ enum class OfficialApply {Verified,DeferredForPower,Failed};
  enum class GaugeBootReloadStatus {Deferred,Skipped,Applied,Critical};
  struct {GaugeBootReloadStatus status=GaugeBootReloadStatus::Deferred;bool attempted=false;char reason[128]{};} gauge_boot_info;
  struct State {bool possiblyChanged=false,restorePending=false,restoreAttempted=false;int64_t deadlineUs=0;const char* outcome="idle";} capacity_test;
- struct Result {bool success=true,exitAttempted=false,sealAttempted=false;};
+ struct Result {bool success=true,exitAttempted=false,sealAttempted=false,powerDeferred=false;};
  enum Fault {None,Partial,UnknownExit,UnknownSeal};
  Fault fault=None;
  bool gauge=true,model=true,oldTrial=false,leaseAvailable=true,readable=true,preserveFcc=false;
  bool readFail=false,setFail=false,commitFail=false,readbackFail=false;
  uint8_t armed=0,pending=0;
  uint16_t op=0x26,dc=65,fcc=65,mv=4100,temp=2982,normal_gauge_target=0,lastCapacity=0;
+ uint16_t boot_gauge_capacity=0;
+ // Prequalified supply for the existing one-shot/NVS fault cases.
+ struct {bool waiting=false;constexpr bool needsPower()const{return waiting;}
+  constexpr bool ready(uint64_t)const{return true;}constexpr bool checkProfile(uint64_t,bool)const{return true;}
+  constexpr void defer(){waiting=true;}constexpr void verified(){waiting=false;}} cold_reload;
+ struct {constexpr void invalidate(){}} gauge_trust;
+ constexpr uint64_t refresh_cold_power_locked(){return uint64_t(now)/1000;}
+ static constexpr bool boot_cold_write_allowed(uint16_t){return true;}
+ static constexpr bool restore_cold_write_allowed(uint16_t){return true;}
  unsigned applies=0,exits=0,seals=0,sets=0,commits=0;
  int reset=ESP_RST_POWERON;int64_t now=0;
  constexpr int nvs_open(const char*,int,nvs_handle_t* h){*h=1;return ESP_OK;}
@@ -135,8 +146,9 @@ struct Fixture {
  constexpr bool gauge_exit_config(bool){++exits;return false;}
  constexpr void gauge_delay_ms(int){}
  constexpr int i2c_master_transmit(bool,const uint8_t*,size_t,int){++seals;return ESP_FAIL;}
- constexpr Result mosaico_official_gauge_apply(bool,uint16_t capacity){
+ constexpr Result mosaico_official_gauge_apply(bool,uint16_t capacity,MosaicoGaugeWriteGate gate){
   ++applies;lastCapacity=capacity;
+  if(!gate(0x0090))return {false,false,false,true};
   if(fault==None){dc=capacity;if(!preserveFcc)fcc=capacity;op=0x26;return {};}
   dc=capacity; // represent a possibly submitted/partial write, never pretend unchanged
   if(fault==UnknownExit){op=0x426;return {false,true,false};}

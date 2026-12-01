@@ -154,12 +154,12 @@ class OfficialGaugeTests(unittest.TestCase):
     def test_boot_single_owner_no_legacy_replay(self):
         source=text(BASE/'hal_mosaico.cpp')
         boot=source.split('Hal::GaugeBootReloadStatus Hal::gaugeBootReload(',1)[1].split('Hal::MosaicoClockDiagnostics',1)[0]
-        self.assertEqual(boot.count('gauge_official_apply_locked(capacity,details,sizeof(details),capacity==130)'),1)
+        self.assertEqual(boot.count('gauge_official_apply_locked(capacity,details,sizeof(details),capacity==130,boot_cold_write_allowed)'),1)
         for retired in ['gaugeSetNominalCapacity(', 'gaugeAccess(', 'near_boot_apply(', 'near_boot_finish(', 'gauge_load_journal(', 'normal_gauge_fence_locked(', 'MosaicoGaugeCold::']:
             self.assertNotIn(retired,boot)
         self.assertIn('gauge_boot_info.attempted = true',boot)
-        helper=source.split('bool gauge_official_apply_locked(',1)[1].split('struct CapacityTestState',1)[0]
-        self.assertEqual(helper.count('mosaico_official_gauge_apply(gauge, capacity)'),1)
+        helper=source.split('OfficialApply gauge_official_apply_locked(',1)[1].split('struct CapacityTestState',1)[0]
+        self.assertEqual(helper.count('mosaico_official_gauge_apply(gauge, capacity, gate)'),1)
         self.assertIn('fcc > 0 && fcc <= capacity',helper)
         self.assertIn('!official.exitAttempted && gauge_exit_config(true)',helper)
         self.assertIn('!official.sealAttempted',helper)
@@ -175,7 +175,7 @@ class OfficialGaugeTests(unittest.TestCase):
         adapter=adapter.replace('static i2c_bus_device_handle_t','constexpr i2c_bus_device_handle_t')
         adapter=adapter.replace('static esp_err_t','constexpr esp_err_t').replace('memcpy(','copy_bytes(')
         hal=text(BASE/'hal_mosaico.cpp')
-        cleanup=hal.split('    bool cleanup = observed;',1)[1].split('    std::snprintf(details, size,',1)[0]
+        cleanup=hal.split('    bool cleanup = observed;',1)[1].split('    // A blocked pre-CFG',1)[0]
         code='''#include <cstddef>
 #include <cstdint>
 #include <initializer_list>
@@ -185,14 +185,15 @@ using i2c_master_dev_handle_t=uintptr_t;
 using esp_err_t=int;
 #undef NULL
 #define NULL 0
-constexpr int ESP_OK=0,ESP_ERR_INVALID_ARG=-1,ESP_ERR_INVALID_SIZE=-2;
+constexpr int ESP_OK=0,ESP_ERR_INVALID_ARG=-1,ESP_ERR_INVALID_SIZE=-2,ESP_ERR_INVALID_STATE=-3;
 constexpr void copy_bytes(uint8_t* to,const uint8_t* from,size_t n){for(size_t i=0;i<n;++i)to[i]=from[i];}
 struct Harness {
  unsigned mosaico_bq_attempts=0,exits=0,seals=0,localExits=0;
  bool marked=true,readable=true;
  uint16_t op=0x0402;
  uintptr_t gauge=7;
- struct {bool exitAttempted=false,sealAttempted=false;} official;
+ bool (*mosaico_bq_write_gate)(uint16_t)=nullptr;
+ struct {bool exitAttempted=false,sealAttempted=false,powerDeferred=false;} official;
  constexpr int i2c_master_transmit_receive(uintptr_t t,const uint8_t* reg,size_t prefix,uint8_t*,size_t n,int timeout){return t==7&&*reg==0x3e&&prefix==1&&n<=34&&timeout==100?-71:-99;}
  // Fault injection: every submitted write reports a transport failure/unknown ACK.
  constexpr int i2c_master_transmit(uintptr_t t,const uint8_t* data,size_t n,int timeout){
@@ -271,7 +272,8 @@ static_assert(test());
         boot=re.sub(r'^\s*std::lock_guard<[^\n]+\n','\n',boot,flags=re.M)
         boot=boot.replace('using Status = GaugeBootReloadStatus;', '')
         boot=boot.replace('std::snprintf','format').replace('selftest()','model_ok')
-        helper='constexpr bool gauge_official_apply_locked('+source.split('bool gauge_official_apply_locked(',1)[1].split('struct CapacityTestState',1)[0]
+        helper='enum class OfficialApply'+source.split('enum class OfficialApply',1)[1].split('struct CapacityTestState',1)[0]
+        helper=helper.replace('OfficialApply gauge_official_apply_locked','constexpr OfficialApply gauge_official_apply_locked')
         helper=helper.replace('std::snprintf','format')
         code='''#include <cstdint>
 #include <cstddef>
@@ -281,6 +283,7 @@ enum class Status {Deferred,Skipped,Applied,Critical};
 namespace mosaico_gauge { };
 struct Harness {
  using GaugeBootReloadStatus=Status;
+ using MosaicoGaugeWriteGate=bool (*)(uint16_t);
  struct {Status status=Status::Deferred;bool attempted=false;char reason[128]={};} gauge_boot_info;
  struct NormalGaugeStorageLease {bool held=true;};
  struct {bool possiblyChanged=false,restorePending=false,restoreAttempted=false;int64_t deadlineUs=0;const char* outcome="idle";} capacity_test;
@@ -288,6 +291,15 @@ struct Harness {
  unsigned consumes=0,vendorWrites=0,identityReads=0;int failReg=-1;
  uint16_t op=0xa4,dc=3000,fcc=3000,mv=4000,temp=2982,current=0,average=0;
  uint16_t finalOp=0xa6,finalDc=65,finalFcc=65,normal_gauge_target=0;
+ uint16_t boot_gauge_capacity=0;
+ // Power is prequalified in this legacy admission/physical-bound fixture;
+ // actual charge/discharge decisions are exercised in test_mosaico_gauge_trust.
+ struct {bool waiting=false;constexpr bool needsPower()const{return waiting;}
+  constexpr bool checkProfile(uint64_t,bool)const{return true;}
+  constexpr void defer(){waiting=true;}constexpr void verified(){waiting=false;}} cold_reload;
+ struct {constexpr void invalidate(){}} gauge_trust;
+ constexpr uint64_t refresh_cold_power_locked(){return 0;}
+ static constexpr bool boot_cold_write_allowed(uint16_t){return true;}
  uintptr_t gauge=7;
  template<class... Args> constexpr void format(Args...) {}
  constexpr bool legacy_gauge_scanned(){return true;}
@@ -301,8 +313,10 @@ struct Harness {
    case 8:out=mv;break;case 6:out=temp;break;case 0xc:out=current;break;case 0x14:out=average;break;
    default:return false;}return true;
  }
- struct Result {bool success,exitAttempted,sealAttempted;};
- constexpr Result mosaico_official_gauge_apply(uintptr_t,uint16_t){++vendorWrites;return {applySuccess&&gauge_boot_info.attempted,true,true};}
+ struct Result {bool success,exitAttempted,sealAttempted,powerDeferred;};
+ constexpr Result mosaico_official_gauge_apply(uintptr_t,uint16_t,MosaicoGaugeWriteGate gate){
+  ++vendorWrites;return {gate(0x0090)&&applySuccess&&gauge_boot_info.attempted,true,true,false};
+ }
  constexpr bool capacity_safe_locked(uint16_t& d,uint16_t& f){d=dc;f=fcc;return ((op>>1)&3)==3;}
  constexpr int64_t esp_timer_get_time(){return 0;}
  constexpr bool gauge_exit_config(bool){return false;}

@@ -83,13 +83,14 @@ ROWS = """\
 CPP = r"""
 #include "mosaico_gauge_trust.h"
 #include <cassert>
+#include <cstring>
 #include <iostream>
 #include <string_view>
 using namespace mosaico_gauge_trust;
 
 void replay() {
     Guard g;
-    Sample s{0,65,0,0,0,0,0,0,true,true,true,false};
+    Sample s{0,65,0,0,0,0,0,0,true,true,true,false,65};
     unsigned row = 0, line, soc, op, battery;
     while (std::cin >> line >> s.ms >> s.voltageMv >> s.currentMa >> s.averageMa
                    >> s.rawCc >> s.remainingMah >> soc >> op >> battery) {
@@ -100,7 +101,13 @@ void replay() {
         assert((row <= 63) == (s.currentMa < 0));
         if (row <= 45) assert(s.soc == 96 && s.remainingMah == 62);
         g.observe(s);
-        assert(!g.percent().has_value());
+        const auto display = g.reading();
+        assert(display.source == Source::VoltageFallback && !display.percent && display.voltageMv == s.voltageMv);
+        char text[24];
+        display.format(text,sizeof(text),g.chargeSoon());
+        if (row == 1) assert(std::strcmp(text,"4.06V") == 0);
+        if (row == 43) assert(std::strcmp(text,"CHARGE 3.62V") == 0);
+        if (row == 63) assert(std::strcmp(text,"CHARGE 3.53V") == 0);
         assert(g.trust() == (row < 5 ? Trust::Unknown : Trust::Untrusted));
         assert(g.chargeSoon() == (row >= 43 && row <= 63));
         if (row == 46) assert(line == 6529 && s.remainingMah == 4 && s.soc == 7);
@@ -111,7 +118,7 @@ void replay() {
 
 struct Walk {
     Guard g;
-    Sample s{0,65,40,100,3900,-80,-81,62,true,true,true,false};
+    Sample s{0,65,40,100,3900,-80,-81,62,true,true,true,false,65};
     void step(int cc, int rm, unsigned elapsed = 45000) {
         s.ms += elapsed;
         s.rawCc = uint16_t(int(s.rawCc) + cc);
@@ -127,9 +134,9 @@ struct Walk {
     void healthy() {
         step(0,0);
         window();
-        assert(!g.percent());
+        assert(!g.reading().percent);
         window();
-        assert(g.trust() == Trust::Trusted && g.percent() == s.soc);
+        assert(g.trust() == Trust::Trusted && g.reading().percent == s.soc);
     }
 };
 
@@ -137,20 +144,20 @@ void healthy() {
     Walk w;
     w.healthy();
     for (unsigned i=0; i<5; ++i) w.step(1,0);
-    assert(w.g.trust() == Trust::Untrusted && !w.g.percent());
+    assert(w.g.trust() == Trust::Untrusted && w.g.reading().source == Source::SoftwareEstimated);
     w.step(1,14); // EDV-style clamp neither proves tracking nor restores trust.
-    assert(w.g.trust() == Trust::Untrusted && !w.g.percent());
+    assert(w.g.trust() == Trust::Untrusted && w.g.reading().source == Source::SoftwareEstimated);
     w.window();
-    assert(!w.g.percent());
+    assert(w.g.reading().source == Source::SoftwareEstimated);
     w.window();
-    assert(w.g.trust() == Trust::Trusted && w.g.percent() == w.s.soc);
+    assert(w.g.trust() == Trust::Trusted && w.g.reading().percent == w.s.soc);
     while (w.s.remainingMah) w.step(1,1);
-    assert(w.g.percent().has_value() && *w.g.percent() == 0);
+    assert(w.g.reading().percent.has_value() && *w.g.reading().percent == 0);
     for (unsigned i=0; i<5; ++i) w.step(1,0); // RM saturates at a genuine empty endpoint.
-    assert(w.g.percent().has_value() && *w.g.percent() == 0);
+    assert(w.g.reading().percent.has_value() && *w.g.reading().percent == 0);
     w.s.readable = false;
     w.step(0,0);
-    assert(!w.g.percent().has_value());
+    assert(!w.g.reading().percent.has_value());
 }
 
 void epoch() {
@@ -159,8 +166,10 @@ void epoch() {
     w.step(0,0);
     w.step(1,1);
     assert(w.s.rawCc == 65530);
+    w.s.currentMa = w.s.averageMa = -660; // 11 mAh over 60 s, then normal load resumes.
     w.step(11,11,60000);
     assert(w.s.rawCc == 5 && w.g.trust() == Trust::Unknown);
+    w.s.currentMa = w.s.averageMa = -80;
     w.window();
     assert(w.g.trust() == Trust::Trusted);
 
@@ -168,9 +177,9 @@ void epoch() {
     w.s.currentMa = w.s.averageMa = 70;
     w.s.remainingMah = 65;
     w.step(-int(w.s.rawCc),0);
-    assert(w.s.rawCc == 0 && w.g.trust() == Trust::Unknown && !w.g.percent());
+    assert(w.s.rawCc == 0 && w.g.trust() == Trust::Unknown && !w.g.reading().percent);
     w.step(0,0);
-    assert(!w.g.percent()); // A static fully charged reading does not restore trust.
+    assert(!w.g.reading().percent); // A static fully charged reading does not restore trust.
 
     w.s.fullCharge = false;
     w.s.currentMa = w.s.averageMa = -80;
@@ -180,21 +189,21 @@ void epoch() {
     w.s.eligible = false;
     w.s.remainingMah = 3000;
     w.step(0,0);
-    assert(w.g.trust() == Trust::Unknown && !w.g.percent());
+    assert(w.g.trust() == Trust::Unknown && !w.g.reading().percent);
     w.s.designMah = 65;
     w.s.eligible = true;
     w.s.remainingMah = 62;
     w.step(0,0);
-    assert(!w.g.percent()); // nominal capacity / INITCOMP do not confer trust.
+    assert(!w.g.reading().percent); // nominal capacity / INITCOMP do not confer trust.
     w.window(); w.window();
     assert(w.g.trust() == Trust::Trusted);
     w.g.invalidate(); // explicit reload boundary even if DC appears unchanged
     w.step(0,0);
-    assert(w.g.trust() == Trust::Unknown && !w.g.percent());
+    assert(w.g.trust() == Trust::Unknown && !w.g.reading().percent);
     w.window(); w.window();
     assert(w.g.trust() == Trust::Trusted);
     w.step(0,0,Guard::MaxGapMs + 1);
-    assert(w.g.trust() == Trust::Unknown && !w.g.percent());
+    assert(w.g.trust() == Trust::Unknown && !w.g.reading().percent);
 }
 
 void interruptions() {
@@ -223,7 +232,7 @@ void interruptions() {
     w.step(-int(w.s.rawCc),0);
     w.g.invalidate();
     w.step(0,0);
-    assert(w.g.trust() == Trust::Untrusted && !w.g.percent());
+    assert(w.g.trust() == Trust::Untrusted && !w.g.reading().percent);
 }
 
 void loaded_voltage() {
@@ -231,7 +240,7 @@ void loaded_voltage() {
     w.healthy();
     w.s.voltageMv = 3640;
     w.step(0,0,5000);
-    assert(!w.g.chargeSoon() && w.g.percent());
+    assert(!w.g.chargeSoon() && w.g.reading().percent);
     w.s.voltageMv = 3680;
     w.step(0,0,5000);
     assert(!w.g.chargeSoon());
@@ -239,11 +248,82 @@ void loaded_voltage() {
     w.step(0,0,5000); w.step(0,0,5000);
     assert(!w.g.chargeSoon());
     w.step(0,0,5000);
-    assert(w.g.chargeSoon() && w.g.trust() == Trust::Trusted && !w.g.percent());
+    assert(w.g.chargeSoon() && w.g.trust() == Trust::Trusted && !w.g.reading().percent);
     w.s.currentMa = 70;
     w.step(0,0,5000);
-    assert(!w.g.chargeSoon() && w.g.percent());
+    assert(!w.g.chargeSoon() && w.g.reading().percent);
 }
+
+Walk stalled_with_anchor() {
+    Walk w;
+    w.s.rawCc = 65522;
+    w.healthy();
+    assert(w.s.rawCc == 65532 && w.g.reading().source == Source::Hardware);
+    for (unsigned i=0; i<5; ++i) w.step(1,0);
+    assert(w.s.rawCc == 1 && w.g.reading().source == Source::SoftwareEstimated);
+    return w;
+}
+
+void anchored() {
+    Walk w = stalled_with_anchor();
+    auto display = w.g.reading();
+    assert(display.percent == 38); // clamp(30 - 5,0,65), rounded percentage
+    char text[24];
+    display.format(text,sizeof(text));
+    assert(std::strcmp(text,"~38%") == 0);
+    w.step(1,0);
+    assert(w.g.reading().percent == 37);
+    w.s.currentMa = w.s.averageMa = 70;
+    w.step(-1,0);
+    assert(w.g.reading().percent == 38); // charging moves RawCC backwards
+    w.s.currentMa = w.s.averageMa = -80;
+    w.s.voltageMv = 3640;
+    for (unsigned i=0; i<3; ++i) w.step(0,0,5000);
+    assert(w.g.chargeSoon() && w.g.reading().source == Source::VoltageFallback);
+    w.s.voltageMv = 3900;
+    w.step(0,0);
+    assert(w.g.reading().source == Source::VoltageFallback);
+
+    for (unsigned fault=0; fault<4; ++fault) {
+        w = stalled_with_anchor();
+        if (fault == 0) w.s.counterValid = false;
+        if (fault == 1) ++w.s.fullMah;
+        if (fault == 2) w.g.invalidate();
+        w.step(fault == 3 ? 100 : 0,0);
+        assert(w.g.reading().source == Source::VoltageFallback);
+        w.s.counterValid = true;
+        w.step(1,0);
+        assert(w.g.reading().source == Source::VoltageFallback);
+    }
+}
+
+void measured_full() {
+    for (bool witnessed : {true,false}) {
+        Walk w;
+        w.s.voltageMv = 4200;
+        w.s.currentMa = w.s.averageMa = witnessed ? 70 : 0;
+        w.s.remainingMah = 65;
+        w.step(0,0,10000); w.step(0,0,10000);
+        w.s.currentMa = w.s.averageMa = 0;
+        w.s.fullCharge = true;
+        w.step(0,0,10000);
+        assert(w.g.reading().source == Source::VoltageFallback); // no HW validation yet
+        w.s.currentMa = w.s.averageMa = -80;
+        w.s.fullCharge = false;
+        w.step(0,0);
+        for (unsigned i=0; i<5; ++i) w.step(1,0);
+        assert(w.g.trust() == Trust::Untrusted);
+        if (witnessed) {
+            assert(w.g.reading().source == Source::SoftwareEstimated && w.g.reading().percent == 92);
+            for (unsigned i=0; i<65; ++i) w.step(1,0);
+            assert(w.g.reading().source == Source::SoftwareEstimated && w.g.reading().percent == 0);
+        } else {
+            assert(w.g.reading().source == Source::VoltageFallback);
+        }
+    }
+}
+
+void cold_reprovision(); // Actual adapter and HAL reseal code below.
 
 int main(int argc, char** argv) {
     assert(argc == 2);
@@ -253,7 +333,138 @@ int main(int argc, char** argv) {
     else if (which == "epoch") epoch();
     else if (which == "interruptions") interruptions();
     else if (which == "voltage") loaded_voltage();
+    else if (which == "anchored") anchored();
+    else if (which == "full") measured_full();
+    else if (which == "cold") cold_reprovision();
     else return 1;
+}
+"""
+
+COLD_CPP = r"""
+#include "mosaico_gauge_model.h"
+namespace {
+using i2c_bus_device_handle_t = uintptr_t;
+using i2c_master_dev_handle_t = uintptr_t;
+using esp_err_t = int;
+using MosaicoGaugeWriteGate = bool (*)(uint16_t);
+constexpr int ESP_OK=0, ESP_ERR_INVALID_ARG=-1, ESP_ERR_INVALID_SIZE=-2, ESP_ERR_INVALID_STATE=-3;
+constexpr uintptr_t gauge = 1;
+ColdReloadGate power;
+uint64_t now;
+uint16_t op, dc, fcc, normal_gauge_target;
+unsigned probes, keys, entries, reinit, seals;
+bool warmMatch, failSeal, loseBeforeCfg, failEnter;
+
+int i2c_master_transmit(uintptr_t token, const uint8_t* bytes, size_t len, int) {
+    assert(token == gauge && len == 3 && bytes[0] == 0);
+    switch (unsigned(bytes[1]) | (unsigned(bytes[2]) << 8)) {
+    case 0xffff: if (++keys % 2 == 0) op = 0x00a2; break;
+    case 0x0090: ++entries; if (failEnter) return -1; op = 0x04a2; break;
+    case 0x0091: ++reinit; op = 0x00a2; dc = fcc = 65; break;
+    case 0x0030: ++seals; if (failSeal) return -1; op = 0x00a6; break;
+    default: assert(false);
+    }
+    return ESP_OK;
+}
+
+// Binding only: execute production command filtering and production HAL
+// cleanup with the minimum post-verification register/transport endpoints.
+TRANSPORT
+
+bool gauge_word(uint8_t reg, uint16_t& value) {
+    value = reg == 0x3a ? op : reg == 0x3c ? dc : fcc;
+    return true;
+}
+bool gauge_exit_config(bool) { ++reinit; return false; }
+void gauge_delay_ms(unsigned) {}
+struct Result { bool success, exitAttempted, sealAttempted, powerDeferred; };
+Result mosaico_official_gauge_apply(uintptr_t token, uint16_t, MosaicoGaugeWriteGate gate) {
+    ++probes;
+    mosaico_bq_reset_attempts();
+    mosaico_bq_set_write_gate(gate);
+    op = 0x00a4; // exact point after vendor verification unseals the gauge
+    const uint8_t key[]{0xff,0xff}, enter[]{0x90,0}, exit[]{0x91,0}, seal[]{0x30,0};
+    const auto send = [&](const uint8_t* data) { return mosaico_bq_write(token,0,2,data) == ESP_OK; };
+    bool success = false;
+    if (warmMatch) success = send(seal);
+    else if (send(key) && send(key)) {
+        if (loseBeforeCfg) power.observe(now,true,-70,-70,false,1);
+        success = send(enter) && send(exit) && send(seal);
+    }
+    mosaico_bq_set_write_gate(nullptr);
+    const auto flags = mosaico_bq_get_attempts();
+    return {success,bool(flags&1),bool(flags&2),bool(flags&4)};
+}
+
+APPLY
+
+bool authorize(uint16_t control) { return power.authorizeBoot(now,control == 0x0090); }
+OfficialApply probe() {
+    char details[128];
+    const auto result = gauge_official_apply_locked(65,details,sizeof(details),false,authorize);
+    if (result == OfficialApply::DeferredForPower) power.defer();
+    else if (result == OfficialApply::Verified) power.verified();
+    return result;
+}
+void reset_cold() {
+    power = {};
+    now = 1000;
+    op = 0x00a6;
+    dc = fcc = 65;
+    probes = keys = entries = reinit = seals = 0;
+    warmMatch = failSeal = loseBeforeCfg = failEnter = false;
+    power.observe(now,true,-70,-75,false,0);
+}
+void stabilize(bool enumerated) {
+    now += 1000; power.observe(now,true,enumerated?0:70,enumerated?0:68,enumerated,0);
+    assert(!power.ready(now));
+    now += 10000; power.observe(now,true,enumerated?0:70,enumerated?0:68,enumerated,0);
+    assert(power.ready(now));
+}
+}
+
+void cold_reprovision() {
+    reset_cold();
+    warmMatch = true;
+    assert(power.checkProfile(now,false) && probe() == OfficialApply::Verified);
+    assert(!keys && !entries && !reinit && seals == 1 && ((op >> 1) & 3) == 3);
+
+    reset_cold();
+    dc = fcc = 3000;
+    assert(!power.checkProfile(now,true)); // known unsealed factory: no vendor call at all
+    assert(!probes && !entries && !reinit);
+    power.defer();
+    for (unsigned i=0; i<3; ++i) {
+        now += 60000;
+        power.observe(now,true,-20,-28,true,0); // enumerated USB cannot override discharge
+        assert(!power.checkProfile(now,true));
+    }
+    stabilize(false); // a charge-only supply still qualifies by measured net charge
+    assert(power.checkProfile(now,true) && probe() == OfficialApply::Verified);
+    assert(probes == 1 && entries == 1 && reinit == 1 && seals == 1 && dc == 65);
+    assert(!authorize(0xffff) && !authorize(0x0090));
+
+    reset_cold();
+    assert(power.checkProfile(now,false) && probe() == OfficialApply::DeferredForPower);
+    assert(probes == 1 && !keys && !entries && !reinit && seals == 1 && ((op >> 1) & 3) == 3);
+    assert(!power.checkProfile(now,false)); // 65/65 may still have a mismatched CEDV profile
+    stabilize(true);
+    loseBeforeCfg = true;
+    assert(probe() == OfficialApply::DeferredForPower);
+    assert(keys == 2 && !entries && !reinit && seals == 2 && ((op >> 1) & 3) == 3);
+    assert(!power.checkProfile(now,false));
+
+    reset_cold();
+    failSeal = true;
+    assert(probe() == OfficialApply::Failed);
+    assert(!entries && !reinit && seals == 1 && ((op >> 1) & 3) != 3);
+
+    reset_cold();
+    stabilize(false);
+    failEnter = true;
+    assert(probe() == OfficialApply::Failed);
+    assert(entries == 1 && !reinit && seals == 1);
+    assert(!authorize(0xffff) && !authorize(0x0090)); // ambiguous 0090 ACK consumes the allowance
 }
 """
 
@@ -267,7 +478,13 @@ class GaugeTrustTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(tmp.cleanup)
         cpp = Path(tmp.name) / "guard.cpp"
-        cpp.write_text(CPP, encoding="utf-8")
+        hal_dir = ROOT / "main/hal/mosaico"
+        adapter = (hal_dir / "mosaico_official_gauge_driver.c").read_text(encoding="utf-8")
+        transport = "static unsigned mosaico_bq_attempts" + adapter.split("static unsigned mosaico_bq_attempts",1)[1].split("// Managed handles",1)[0]
+        transport += "static esp_err_t mosaico_bq_write" + adapter.split("static esp_err_t mosaico_bq_write",1)[1].split("#ifndef CONFIG_BQ27220",1)[0]
+        hal = (hal_dir / "hal_mosaico.cpp").read_text(encoding="utf-8")
+        apply = "enum class OfficialApply" + hal.split("enum class OfficialApply",1)[1].split("struct CapacityTestState",1)[0]
+        cpp.write_text(CPP + COLD_CPP.replace("TRANSPORT",transport).replace("APPLY",apply), encoding="utf-8")
         cls.binary = cpp.with_suffix(".exe")
         subprocess.run([compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror",
                         "-I", str(ROOT / "main/hal/mosaico"), str(cpp),
@@ -307,6 +524,15 @@ class GaugeTrustTests(unittest.TestCase):
 
     def test_debounced_loaded_voltage(self):
         self.run_case("voltage")
+
+    def test_anchored_estimate_wrap_and_fallback(self):
+        self.run_case("anchored")
+
+    def test_full_charge_requires_a_same_session_witness(self):
+        self.run_case("full")
+
+    def test_cold_profile_power_gate_and_reseal(self):
+        self.run_case("cold")
 
 
 if __name__ == "__main__":

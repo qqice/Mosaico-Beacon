@@ -1714,11 +1714,12 @@ void CodexMicroBle::handleRpc(const cJSON* request, uint32_t generation)
         cJSON_AddNumberToObject(result, "layer_index", 1);
 #ifdef MOSAICO_BOARD
         const auto battery = GetHAL().batteryDisplay();
-        cJSON_AddBoolToObject(result, "battery_valid", battery.percent.has_value());
+        const bool hardware = battery.level.source == mosaico_gauge_trust::Source::Hardware;
+        cJSON_AddBoolToObject(result, "battery_valid", hardware);
         cJSON_AddBoolToObject(result, "battery_approx", true);
-        if (battery.percent) cJSON_AddNumberToObject(result, "battery", *battery.percent);
+        if (hardware) cJSON_AddNumberToObject(result, "battery", *battery.level.percent);
         else cJSON_AddNullToObject(result, "battery");
-        if (battery.voltageMv) cJSON_AddNumberToObject(result, "battery_mv", battery.voltageMv);
+        if (battery.level.voltageMv) cJSON_AddNumberToObject(result, "battery_mv", battery.level.voltageMv);
         else cJSON_AddNullToObject(result, "battery_mv");
         if (battery.charging) cJSON_AddBoolToObject(result, "is_charging", *battery.charging);
         else cJSON_AddNullToObject(result, "is_charging");

@@ -8,6 +8,9 @@
 #include "mosaico/mosaico_gauge_status_model.h"
 #include "mosaico/mosaico_gauge_engine_model.h"
 #include "mosaico/mosaico_gauge_physical_model.h"
+#ifdef MOSAICO_BOARD
+#include "mosaico/mosaico_gauge_trust.h"
+#endif
 #include "utils/button/Button_Class.hpp"
 #include <system_config.h>
 #include <memory>
@@ -110,8 +113,7 @@ public:
     // Legacy raw diagnostics only; presentation consumers use batteryDisplay().
     bool isBatteryLevelValid() const;
     struct BatteryDisplay {
-        std::optional<uint8_t> percent;
-        uint16_t voltageMv = 0; // zero means voltage unavailable
+        mosaico_gauge_trust::Reading level;
         std::optional<bool> charging;
         bool chargeSoon = false;
     };
@@ -148,6 +150,7 @@ public:
         uint64_t unitEpoch = 0, unitGeneration = 0;
         bool unitVerified = false;
         bool knownSafetyCalibrationMismatch = false; // Detected anomaly, not a claim of absolute calibration.
+        bool powerReadValid = false; // V/I/Iavg/temperature/operation reads, independent of SOC.
     };
     using PhysicalBatterySnapshot = mosaico_gauge_physical::Snapshot<BatteryTelemetry>;
     // Raw-only power evidence for explicitly authorized USB maintenance OTA.
