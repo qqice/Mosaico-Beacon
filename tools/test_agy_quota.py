@@ -54,6 +54,29 @@ def file_identity(path):
 
 
 class AgySnapshotTests(unittest.TestCase):
+    def test_explicit_active_ingest_rechecks_current_file_without_changing_passive_heartbeat(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "quota.json"
+            now = int(time.time()) - 10
+            first = agy.normalize_event(encode(fixture(at=now-5)), now-5)
+            candidate = agy.Snapshot(now-1, first.windows)
+            self.assertEqual(cli(target, "ingest", first.encode()).returncode, 0)
+            self.assertEqual(cli(target, "ingest", candidate.encode()).returncode, 0)
+            self.assertEqual(agy.read_snapshot(target, now), first)
+            self.assertEqual(cli(target, "ingest", candidate.encode(), "--active").returncode, 0)
+            self.assertEqual(agy.read_snapshot(target, now), candidate)
+
+            # A passive callback arrives between the executor's observation
+            # and ingest. Even the later active timestamp must not lose its slot.
+            extra = agy.Window("known", 3000, now+600)
+            passive = agy.Snapshot(now, first.windows[:2] + (extra, agy.UNKNOWN))
+            self.assertTrue(agy.save_snapshot(target, passive, now))
+            older = agy.Snapshot(now-2, passive.windows)
+            for rejected in (older, agy.Snapshot(now+1, candidate.windows)):
+                with self.subTest(observed=rejected.observed_epoch):
+                    self.assertEqual(cli(target, "ingest", rejected.encode(), "--active").returncode, 2)
+                    self.assertEqual(agy.read_snapshot(target, now), passive)
+
     def test_observed_fixture_preserves_zero_and_drops_raw_data(self):
         snap = agy.normalize_event(encode(fixture()), NOW)
         self.assertEqual([w.remaining_bp for w in snap.windows], [9080, 0, None, None])

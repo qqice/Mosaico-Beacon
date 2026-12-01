@@ -243,13 +243,35 @@ def _atomic_write(path: Path, raw: bytes) -> None:
             temp.unlink(missing_ok=True)
 
 
-def save_snapshot(path: Path, snapshot: Snapshot, now: int) -> bool:
-    """Advance confirmation when due; return whether the four values changed."""
+def active_candidate(snapshot: Snapshot, old: Snapshot | None, now: int) -> bool:
+    """Explicit active ingest must bring a newer, live, non-degraded observation."""
+    def live(window: Window) -> bool:
+        return window.reset_epoch is not None and window.reset_epoch > now
+
+    if snapshot.observed_epoch > now or not any(map(live, snapshot.windows)):
+        return False
+    if old is None:
+        return True
+    return (snapshot.observed_epoch > old.observed_epoch
+            and sum(w != UNKNOWN for w in snapshot.windows) >= sum(w != UNKNOWN for w in old.windows)
+            and all((before.state != "known" or after.state == "known")
+                    and (not live(before) or live(after))
+                    for before, after in zip(old.windows, snapshot.windows)))
+
+
+def save_snapshot(path: Path, snapshot: Snapshot, now: int, *, active: bool = False) -> bool:
+    """Return whether values changed (passive), or whether active ingest wrote."""
     with file_lock(path.with_name(path.name + ".lock")):
         try:
             old = decode_snapshot(_read(path), now)
         except (FileNotFoundError, ValueError, OverflowError, RecursionError):
             old = None
+        if active:
+            if not active_candidate(snapshot, old, now):
+                return False
+            # Explicit active confirmation may arrive within the passive heartbeat.
+            _atomic_write(path, snapshot.encode())
+            return True
         if old and snapshot.observed_epoch <= old.observed_epoch:
             return False
         changed = old is None or old.windows != snapshot.windows
@@ -401,8 +423,11 @@ def main() -> int:
     parser.add_argument("--remote-snapshot", help="absolute path to the configured snapshot on Mac")
     parser.add_argument("--remote-python", default="python3")
     parser.add_argument("--ssh", default=SYSTEM_SSH, help="absolute local SSH executable path")
+    parser.add_argument("--active", action="store_true", help="strict active confirmation (ingest only)")
     parser.add_argument("mode", choices=("capture", "import-event", "ingest", "publish"))
     args = parser.parse_args()
+    if args.active and args.mode != "ingest":
+        parser.error("--active requires ingest")
     now = int(time.time())
     if args.mode == "capture":
         capture(args, sys.stdin.buffer, now)
@@ -417,7 +442,10 @@ def main() -> int:
         return 0 if published else 1
     try:
         if args.mode == "ingest":
-            save_snapshot(args.source, decode_snapshot(bounded_stdin(sys.stdin.buffer, MAX_SNAPSHOT), now), now)
+            saved = save_snapshot(args.source, decode_snapshot(bounded_stdin(sys.stdin.buffer, MAX_SNAPSHOT), now),
+                                  now, active=args.active)
+            if args.active and not saved:
+                return 2
         else:
             snapshot = normalize_event(bounded_stdin(sys.stdin.buffer, MAX_EVENT), now, replay=True)
             if snapshot is not None:

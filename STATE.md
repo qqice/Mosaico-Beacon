@@ -10,7 +10,7 @@ ESP-Mosaico（ESP32-S31）硬件监看 Codex、Antigravity 额度、历史和会
 - `main/host/`：Wi-Fi/Tailscale 请求、额度缓存、显示设置、会话与待机协调。
 - `main/hal/mosaico/`、`main/debug/`：板级驱动、电量计、USB CDC/UART 诊断。
 - `main/ota/`、`components/esp_delta_ota/`：双槽签名 OTA、差分合并与回滚。
-- `tools/quota_service.py`、`tools/agy_quota.py`、`tools/api_credit_poll.py`：额度读接口、AGY 被动采集与 API 赠金。
+- `tools/quota_service.py`、`tools/agy_quota.py`、`tools/agy_refresh.py`、`tools/api_credit_poll.py`：额度读接口、AGY 采集与可选主动刷新、API 赠金。
 - `tools/test_*.py`、`tools/preview_provider_quota.py`：离线验证与额度界面模拟器。
 - `repos.json` 已固定 `qqice/microlink@c0d9ef69`，取代 `patches/microlink-idf61.patch`；整树 `a169a1e` 与旧补丁逐字节一致，`fetch_repos.py` 继续应用其余两份补丁。
 
@@ -21,7 +21,9 @@ ESP-Mosaico（ESP32-S31）硬件监看 Codex、Antigravity 额度、历史和会
 - 4 台自建 DERP 均已升级至 `derper v1.104.7`，并通过 `tailscale debug derp` 验收：`900 Tencent-GZ-Rich`（低延迟主力，约 9–13 ms）、`901 Ali-SZ`、`902 Ali-HK`（`aliyun.hk.qqice.de`，Let’s Encrypt 自动续签）、`903 Tencent-KR`（`tencent.kr.qqice.de`，systemd + Let’s Encrypt 自动续签）。
 - 先前临时子 worktree 已清理；正在准备首批独立 MicroLink 上游 PR（A01/A02/A03），本轮仅推送 fork 分支与编写草案。
 - 保留 Windows 迁移基线 `b4f9fd9`（`backup/pre-orca-migration`）；主机设置支持 `lock_view_follow`、`smart_keepalive`。
-- `agy-quota-heartbeat` 分支：AGY 合法不变样本每 60 秒续活 `observed_epoch`，数值变更立即写；采集端健康侧车记录回调、解析、变更和结果，不含原文。SSH v1 快照和固件 v2/v3 字段保持兼容；未部署。
+- AGY 被动采集：合法不变样本每 60 秒续活 `observed_epoch`，数值变更立即写；健康侧车不含原文。SSH v1 快照和固件 v2/v3 字段保持兼容。
+- `agy-refresh-impl`：Stop + 5h 边界、默认关闭的 20–30 分钟兜底、隔离 PTY；非退化且仍有有效窗口的不变样本可经显式 active ingest 续活，未演进的 reset 保留待办。
+- 主动刷新统一门控：600 s 冷却、滚动 24 h 最多 48 次、10/20/40/80 min 退避、连续第 5 次失败或登录/限流/不兼容暂停 24 h；不改上游时间字段。
 
 ## 4. 最小验证命令
 在仓库根目录使用有 `pyserial` 的 Python（可用 ESP-IDF venv）；macOS 用 `python3`，Windows 在已激活的 venv 中用 `python` 替代：
@@ -34,12 +36,13 @@ python3 -m unittest discover -s tools -p test_mosaico_settings_console.py
 macmini：ESP-IDF Python 3.13.5、自动发现的 RISC-V GCC 15.2.0，三组 2/6/8 项全通过；Windows 历史记录为改动前额度界面 2 项通过，本轮未在 Windows 重跑。
 这些检查不等同于完整固件构建或上板验收。
 AGY 心跳分支在 macmini 实测：AGY 17、quota service 13、provider view 2 项均通过；Command Line Tools Python 另跑 AGY 17 项通过。
+AGY 主动刷新分支在 macmini：默认 Python 3.15.2 与 CLT Python 3.9.6 均通过刷新 15、AGY 18、quota service 13 项；PTY 只用本地假子进程。
 
 ## 5. 已知坑点与当前阻塞项
 - `.worktreeinclude` 无复制条目；上述最小验证只需本机 Python/pyserial 和可发现的 C++17 工具链。
 - 完整构建用 ESP-IDF 6.1.1；每个 Worktree 用 `fetch_repos.py` 按 `repos.json` 重建忽略的 `components/` 依赖，IDF 生成 `managed_components/`、`sdkconfig` 和构建输出。
 - Mac 生产配置、AGY 快照、钥匙串与 OTA 签名材料不复制；独立联调按 `docs/macos-service.md`、`docs/antigravity-quota.md` 另行配置。
-- AGY 现用 Mac Orca CLI 的状态栏；Chat/ACP 未验证可上报额度，无合法确认时会老化，不能把它当主动轮询。此分支不改生产部署。
+- AGY 主动刷新仅离线验证，未运行真实 AGY、未动生产和 hooks；生产部署须另获批准，先用隔离路径跨实际 5h 重置，确认 LaunchAgent 身份、无残留和被动采集无回归；Chat/ACP 覆盖未验证。
 - MicroLink 迁移验证：75 项中 72 通过，3 项旧基线夹具失败已对照复现（DERP event trace 两项、Tailnet startup budget 一项）；不修改它们。
 
 ## 6. S31 OTA 构建与恢复
