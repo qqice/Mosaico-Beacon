@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #pragma once
+#include <cstdio>
 #include <host/quota_monitor.h>
 #include "credit_takeover.h"
 
@@ -18,6 +19,8 @@ constexpr AgeSlot followCodexAge{438,127,92,28,4,127}, followAgyAge{438,14,92,28
 constexpr AgeSlot awakeAge{302,0,69,40,3,6};
 constexpr Box awakeGroup{14,0,62,39};
 constexpr Box awakeTitle(bool hasGroup) { return hasGroup ? Box{82,0,144,40} : Box{14,0,212,40}; }
+constexpr Box followAgyTitle{60,9,360,38};
+constexpr int dualQuotaRight=287, dualQuotaWidth=175;
 constexpr int awakeCodexButtonX=310;
 static_assert(awakeGroup.x+awakeGroup.w<awakeTitle(true).x &&
               awakeTitle(true).x+awakeTitle(true).w==awakeTitle(false).x+awakeTitle(false).w &&
@@ -100,13 +103,17 @@ constexpr bool thirdParty(const AgyQuota& s,uint64_t epoch) {
     return agy(s,1,0,epoch).known || agy(s,1,1,epoch).known;
 }
 constexpr uint16_t roundedTenths(uint16_t bp) {
-    return bp>=10000 ? 1000 : bp>=9995 ? 999 : static_cast<uint16_t>((bp+5)/10);
+    return bp>=10000 ? 1000 : static_cast<uint16_t>((bp+5)/10);
+}
+inline void percent(uint16_t bp, char* out, std::size_t size) {
+    const unsigned tenths=roundedTenths(bp);
+    std::snprintf(out,size,"%u.%u%%",tenths/10,tenths%10);
 }
 constexpr unsigned compactBatteryDots(unsigned soc) {
     return soc>=100 ? 15 : soc>=94 ? 14 : (15*soc+99)/100;
 }
 static_assert(compactBatteryDots(0)==0 && compactBatteryDots(78)==12 && compactBatteryDots(100)==15);
-static_assert(roundedTenths(9999)==999 && roundedTenths(10000)==1000);
+static_assert(roundedTenths(9994)==999 && roundedTenths(9995)==1000);
 static_assert(dualBattery.x+dualBattery.w+2<=480 && dualBolt.x+dualBolt.w<dualBattery.x);
 static_assert(dualRowY(2)+48+2<=480 && awakeCardY(1)+128<=360);
 }

@@ -300,7 +300,7 @@ void anchored() {
 void measured_full() {
     for (bool witnessed : {true,false}) {
         Walk w;
-        w.s.voltageMv = 4200;
+        w.s.voltageMv = 4159; // Below the independent 4160 mV steady-full path.
         w.s.currentMa = w.s.averageMa = witnessed ? 70 : 0;
         w.s.remainingMah = 65;
         w.step(0,0,10000); w.step(0,0,10000);
@@ -344,6 +344,63 @@ void expect_text(const Walk& w, const char* expected) {
     char text[24];
     w.g.reading().format(text,sizeof(text),w.g.chargeSoon());
     assert(std::strcmp(text,expected) == 0);
+}
+
+void rest_full() {
+    Walk w;
+    w.s.voltageMv = 4190;
+    w.s.currentMa = w.s.averageMa = 0;
+    w.s.remainingMah = 65;
+    w.step(0,0,0); // First sample may have a zero boot-relative timestamp.
+    expect_text(w,"4.19V");
+    w.step(0,0,9999);
+    expect_text(w,"4.19V");
+    w.step(0,0,1);
+    assert(w.g.trust() == Trust::Unknown && w.g.reading().source == Source::SoftwareEstimated);
+    expect_text(w,"~100%");
+
+    discharge_from_full(w);
+    for (int i=0; i<3; ++i) w.step(1,1);
+    expect_text(w,"~95%");
+    w.step(1,1); w.step(1,1);
+    assert(w.g.reading().source == Source::SoftwareEstimated);
+    w.window();
+    assert(w.g.reading().source == Source::Hardware);
+    for (int i=0; i<5; ++i) w.step(1,0);
+    assert(w.g.trust() == Trust::Untrusted);
+    expect_text(w,"~77%");
+    w.s.voltageMv = 3620;
+    for (int i=0; i<3; ++i) w.step(0,0,5000);
+    expect_text(w,"CHARGE 3.62V");
+}
+
+void floating_full() {
+    Walk w;
+    w.s.voltageMv = 4207;
+    w.s.currentMa = w.s.averageMa = 15;
+    w.s.remainingMah = 65;
+    w.step(0,0);
+    w.s.counterValid = false;
+    w.step(0,0,5000);
+    w.s.counterValid = true;
+    w.step(0,0,5000);
+    expect_text(w,"4.20V"); // Interrupted evidence does not count.
+    w.step(0,0,10000);
+    assert(w.g.trust() == Trust::Unknown && w.g.reading().source == Source::SoftwareEstimated);
+    expect_text(w,"~100%");
+}
+
+void false_full() {
+    for (int example=0; example<3; ++example) {
+        Walk w;
+        w.s.voltageMv = example == 0 ? 4057 : 4170;
+        w.s.currentMa = w.s.averageMa = example == 0 ? -87 : example == 1 ? -50 : 15;
+        w.s.remainingMah = example == 1 ? 65 : 62;
+        w.s.soc = example == 1 ? 100 : 96; // Use the gauge register, not RM-derived SOC.
+        for (w.s.ms=0; w.s.ms<=20000; w.s.ms+=10000) w.g.observe(w.s);
+        assert(w.g.reading().source == Source::VoltageFallback);
+        expect_text(w,example == 0 ? "4.05V" : "4.17V");
+    }
 }
 
 void full_tier_transitions() {
@@ -404,6 +461,9 @@ int main(int argc, char** argv) {
     else if (which == "voltage") loaded_voltage();
     else if (which == "anchored") anchored();
     else if (which == "full") measured_full();
+    else if (which == "rest_full") rest_full();
+    else if (which == "floating_full") floating_full();
+    else if (which == "false_full") false_full();
     else if (which == "transitions") full_tier_transitions();
     else if (which == "cold") cold_reprovision();
     else return 1;
@@ -600,6 +660,15 @@ class GaugeTrustTests(unittest.TestCase):
 
     def test_full_charge_requires_a_same_session_witness(self):
         self.run_case("full")
+
+    def test_full_restart_at_rest_without_fc(self):
+        self.run_case("rest_full")
+
+    def test_full_cv_tail_without_fc(self):
+        self.run_case("floating_full")
+
+    def test_healthy_voltage_alone_is_not_full_evidence(self):
+        self.run_case("false_full")
 
     def test_full_anchor_and_warning_tier_transitions(self):
         self.run_case("transitions")

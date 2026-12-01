@@ -409,10 +409,39 @@ class PtyTests(unittest.TestCase):
         self.assertEqual(result, "sample")
         self.assertEqual(payload.windows[0].remaining_bp, 4200)
 
-    def test_login_hint_without_quota_still_pauses_at_eof(self):
+    def test_generic_login_hint_is_not_authentication_failure_on_exit(self):
         self.assertEqual(self.run_fake("""
             os.write(1, b'Not logged into Antigravity\\n')
-        """), ("login", None))
+            sys.exit(1)
+        """), ("child_exit", None))
+
+    def test_real_pty_authentication_evidence_controls_scheduler_pause(self):
+        cases = (
+            ("timeout", """
+                os.write(1, b'Not logged in. Please sign in to CLI\\n')
+                time.sleep(8)
+            """, 1, 600),
+            ("login", """
+                os.write(2, b'Authentication required (HTTP 401)\\n')
+                sys.exit(1)
+            """, refresh.MAX_FAILURES, refresh.DAY),
+        )
+        for result, script, failures, backoff in cases:
+            with self.subTest(result=result):
+                state = self.root / f"{result}-refresh.json"
+                source = self.root / f"{result}-snapshot.json"
+                now = int(time.time())
+                clock = lambda: now
+                self.assertEqual(refresh.mark(state, clock=clock), "marked")
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(refresh.tick(
+                        state, source, lambda old, _now: self.run_fake(script, timeout=1, old=old),
+                        clock=clock,
+                    ), result)
+                after = refresh.load_state(state)
+                self.assertEqual((after.last_result, after.failures, after.blocked_until),
+                                 (result, failures, now + backoff))
+                self.assertFalse(source.exists())
 
     def test_real_pty_discards_late_cached_sample(self):
         now = int(time.time())

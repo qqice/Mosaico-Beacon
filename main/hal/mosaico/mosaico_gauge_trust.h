@@ -67,7 +67,7 @@ public:
             sample.fullCharge && sample.rawCc == 0 &&
             previous.rawCc != 0 && (stepCc < -1 || stepCc > 0);
         const bool fullAtReset = ccReset && chargedFull(sample) && chargingSince &&
-            lastCharging - chargingSince >= 10000 && sample.ms - lastCharging <= MaxGapMs;
+            lastCharging - chargingSince >= FullEvidenceMs && sample.ms - lastCharging <= MaxGapMs;
         if (ccReset)
             invalidate(); // full-charge zeroing, not discharge wrap
         const bool jump = consecutive && usable(previous) && usable(sample) &&
@@ -142,10 +142,12 @@ public:
         matchingWindows = lowSamples = 0;
         warning = false;
         estimateFcc = 0;
-        chargingSince = lastCharging = 0;
+        chargingSince = lastCharging = steadyFullSince = 0;
     }
 
 private:
+    static constexpr uint64_t FullEvidenceMs = 10000;
+
     static int counterDelta(uint16_t before, uint16_t after)
     {
         const auto delta = static_cast<uint16_t>(after - before);
@@ -158,10 +160,16 @@ private:
     }
     static bool chargedFull(const Sample& s)
     {
-        // FC and high voltage are necessary, with recent sustained positive
-        // charge tracked separately. Quiet retained FC at boot is insufficient.
+        // The legacy FC path requires recent sustained positive charge.
         return usable(s) && s.fullCharge && s.soc == 100 && s.remainingMah == s.fullMah &&
             s.voltageMv >= 4150 && s.currentMa >= -3 && s.averageMa >= -3;
+    }
+    static bool steadyFull(const Sample& s)
+    {
+        // TP4057 CV tail and post-cutoff rest can both leave gauge FC clear.
+        return usable(s) && s.soc == 100 && s.remainingMah == s.fullMah &&
+            s.voltageMv >= 4160 && s.currentMa >= -3 && s.averageMa >= -3 &&
+            s.currentMa <= 25 && s.averageMa <= 25;
     }
     static int magnitude(int value) { return value < 0 ? -value : value; }
     static int maxCounterStep(const Sample& a, const Sample& b)
@@ -177,7 +185,8 @@ private:
     {
         const bool direction = delta > 0 ? s.currentMa < 0 && s.averageMa < 0 :
             delta < 0 ? s.currentMa > 3 && s.averageMa > 3 : true;
-        if (!consecutive || !usable(s) || !usable(previous) || s.fullMah != previous.fullMah || !direction) {
+        const bool sameSeries = consecutive && usable(s) && usable(previous) && s.fullMah == previous.fullMah;
+        if (!sameSeries || !direction) {
             estimateFcc = 0;
             chargingSince = lastCharging = 0;
         } else if (estimateFcc) {
@@ -190,8 +199,12 @@ private:
                    s.voltageMv < 4150 || s.ms - lastCharging > MaxGapMs) {
             chargingSince = lastCharging = 0;
         }
-        if (chargedFull(s) && chargingSince && lastCharging - chargingSince >= 10000)
+        if (chargedFull(s) && chargingSince && lastCharging - chargingSince >= FullEvidenceMs)
             setEstimate(s);
+        if (steadyFull(s)) {
+            if (!sameSeries || !steadyFull(previous)) steadyFullSince = s.ms;
+            if (s.ms - steadyFullSince >= FullEvidenceMs) setEstimate(s);
+        }
     }
 
     void setEstimate(const Sample& s)
@@ -222,7 +235,7 @@ private:
     int cc = 0;
     unsigned intervals = 0, ccSteps = 0, rmSteps = 0, matchingWindows = 0;
     uint64_t lowSince = 0;
-    uint64_t chargingSince = 0, lastCharging = 0;
+    uint64_t chargingSince = 0, lastCharging = 0, steadyFullSince = 0;
     int32_t estimatedRm = 0;
     uint16_t estimateFcc = 0;
     unsigned lowSamples = 0;

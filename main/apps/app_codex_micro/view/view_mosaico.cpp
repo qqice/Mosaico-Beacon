@@ -36,6 +36,7 @@ constexpr int Margin = 20, Columns = 6, SlotWidth = 73, CellWidth = 66, CellHeig
 static_assert(SlotWidth >= 60 && Margin + Columns * SlotWidth <= 480 - Margin);
 static_assert(128 + 5 * CellHeight <= 348 && 380 + 80 <= 480 - Margin);
 using namespace mosaico_dot;
+using mosaico_provider::percent;
 constexpr uint32_t Green = 0x67E7AE, Gray = 0x343A40, Purple = 0x9868CD, Orange = 0xD18C37;
 constexpr uint32_t ResetPurple = 0xB399F7, Gold = 0xE9C46A, Blue = 0x65B6F0, Cyan = 0x68C9D6;
 uint32_t levelColor(uint16_t bp) {
@@ -94,7 +95,7 @@ void compact(uint64_t value, char* out, size_t size) {
     else if (value >= 1000) std::snprintf(out, size, "%.1fK", static_cast<double>(value) / 1000);
     else std::snprintf(out, size, "%llu", static_cast<unsigned long long>(value));
 }
-void percent(uint16_t bp, char* out, size_t size) {
+void historyPercent(uint16_t bp, char* out, size_t size) {
     if (bp % 100 == 0) std::snprintf(out, size, "%u%%", bp / 100);
     else if (bp % 10 == 0) std::snprintf(out, size, "%u.%u%%", bp / 100, (bp % 100) / 10);
     else std::snprintf(out, size, "%u.%02u%%", bp / 100, bp % 100);
@@ -123,14 +124,9 @@ void hidden(lv_obj_t* obj, bool hide) {
     else lv_obj_remove_flag(obj, LV_OBJ_FLAG_HIDDEN);
 }
 constexpr uint32_t ProviderUnknown = 0x72808D, ProviderWindow = 0x96A4AF;
-void providerPercentage(const mosaico_provider::Reading& reading, unsigned decimal, char (&out)[12]) {
-    if (!reading.known) { std::snprintf(out, sizeof(out), "--"); return; }
-    const unsigned bp=reading.bp;
-    if (decimal==2) std::snprintf(out,sizeof(out),"%u.%02u%%",bp/100,bp%100);
-    else if (decimal==1) {
-        const unsigned tenths=mosaico_provider::roundedTenths(reading.bp);
-        std::snprintf(out,sizeof(out),"%u.%u%%",tenths/10,tenths%10);
-    } else std::snprintf(out,sizeof(out),"%u%%",bp/100);
+void providerPercentage(const mosaico_provider::Reading& reading, char (&out)[12]) {
+    if (reading.known) percent(reading.bp,out,sizeof(out));
+    else std::snprintf(out,sizeof(out),"--");
 }
 void compactTimer(const mosaico_provider::Reading& reading,uint64_t now,char (&out)[24]) {
     const uint64_t seconds=reading.known && reading.reset>now ? reading.reset-now : 0;
@@ -385,7 +381,7 @@ void CodexMicroView::initQuotaProviders() {
     _agyTitle=createText(_agyBody,title.w,title.h,5,0xE9EDF2);
     place(_agyTitle,title.x,title.y); setText(_agyTitle,"GEMINI",0xE9EDF2);
     _agyGroupButton=lv_button_create(_agyBody); panel(_agyGroupButton,awakeGroup.x,awakeGroup.y,awakeGroup.w,awakeGroup.h,0x142634);
-    _agyGroupLabel=label(_agyGroupButton,0,8,62,"3P",&lv_font_montserrat_16);
+    _agyGroupLabel=label(_agyGroupButton,0,8,awakeGroup.w,"CC",&lv_font_montserrat_16);
     lv_obj_set_style_text_align(_agyGroupLabel,LV_TEXT_ALIGN_CENTER,0);
     lv_obj_remove_flag(_agyGroupLabel,LV_OBJ_FLAG_CLICKABLE);
     _providerHits[2]={this,2}; lv_obj_add_flag(_agyGroupButton,LV_OBJ_FLAG_EVENT_BUBBLE);
@@ -451,7 +447,8 @@ void CodexMicroView::initLockProviders() {
     // the legacy clock and bottom battery/session objects keep their positions.
     _lockFollowAgy=lv_obj_create(_lockPanel); panel(_lockFollowAgy,0,128,480,205,0);
     lv_obj_set_style_radius(_lockFollowAgy,0,0);
-    _lockFollowAgyTitle=createText(_lockFollowAgy,360,38,5,Blue); place(_lockFollowAgyTitle,60,9);
+    _lockFollowAgyTitle=createText(_lockFollowAgy,followAgyTitle.w,followAgyTitle.h,5,Blue);
+    place(_lockFollowAgyTitle,followAgyTitle.x,followAgyTitle.y);
     setText(_lockFollowAgyTitle,"AGY",Blue);
     _followAgyAge.init(_lockFollowAgy,followAgyAge);
     auto* line=lv_obj_create(_lockFollowAgy); panel(line,239,67,1,113,0x29353D);
@@ -487,7 +484,7 @@ void CodexMicroView::initLockProviders() {
         auto* tag=createText(_lockDual,45,48,4,ProviderWindow);
         place(tag,42,y); setText(tag,i==1?"5H":"7D",ProviderWindow);
         auto& row=_dualRows[i];
-        row.quota=createText(_lockDual,161,48,5); place(row.quota,126,y);
+        row.quota=createText(_lockDual,dualQuotaWidth,48,5); place(row.quota,dualQuotaRight-dualQuotaWidth,y);
         row.reset=createText(_lockDual,135,48,4,Cyan); place(row.reset,303,y);
     }
     showLockProvider();
@@ -515,13 +512,13 @@ void CodexMicroView::refreshProviderQuota(uint64_t codexEpoch,bool codexKnown) {
         const auto title=mosaico_provider::awakeTitle(multiple);
         place(_agyTitle,title.x,title.y); lv_obj_set_width(_agyTitle,title.w);
         hidden(_agyGroupButton,!multiple);
-        if (multiple) lv_label_set_text(_agyGroupLabel,_agyGroup==0?"3P":"GEM");
-        setText(_agyTitle,_agyGroup==0?"GEMINI":"3P",0xE9EDF2);
+        if (multiple) lv_label_set_text(_agyGroupLabel,_agyGroup==0?"CC":"GM");
+        setText(_agyTitle,_agyGroup==0?"GEMINI":"CLAUDE",0xE9EDF2);
         for (size_t i=0;i<2;++i) {
             const auto reading=mosaico_provider::agy(agy,_agyGroup,i,epoch);
             auto& row=_agyRows[i];
             const auto color=reading.known?quotaLevelColor(reading.bp,reading.stale):ProviderUnknown;
-            char pct[12], timer[24]; providerPercentage(reading,2,pct); compactTimer(reading,epoch,timer);
+            char pct[12], timer[24]; providerPercentage(reading,pct); compactTimer(reading,epoch,timer);
             rightText(row.quota,419,8,203,5,pct,color);
             setMeter(row.meter,reading.bp,reading.known,color);
             const auto timerColor=reading.known?(reading.stale?dimCachedColor(Cyan):Cyan):ProviderUnknown;
@@ -545,17 +542,17 @@ void CodexMicroView::refreshProviderQuota(uint64_t codexEpoch,bool codexKnown) {
         for (size_t i=0;i<3;++i) {
             const auto reading=i==0?weekly:mosaico_provider::agy(agy,0,i-1,epoch);
             const int y=mosaico_provider::dualRowY(i);
-            char pct[12],timer[24]; providerPercentage(reading,i==0?0:1,pct);
+            char pct[12],timer[24]; providerPercentage(reading,pct);
             compactTimer(reading,i==0?codexEpoch:epoch,timer);
             auto& row=_dualRows[i];
-            rightText(row.quota,287,y,161,5,pct,reading.known?quotaLevelColor(reading.bp,reading.stale):ProviderUnknown);
+            rightText(row.quota,mosaico_provider::dualQuotaRight,y,mosaico_provider::dualQuotaWidth,5,pct,reading.known?quotaLevelColor(reading.bp,reading.stale):ProviderUnknown);
             rightText(row.reset,438,y,135,4,timer,reading.known?(reading.stale?dimCachedColor(Cyan):Cyan):ProviderUnknown);
         }
     } else if (_lockedAgy) {
-        setText(_lockFollowAgyTitle,_lockedAgyGroup==0?"AGY":"3P",Blue);
+        setText(_lockFollowAgyTitle,_lockedAgyGroup==0?"AGY":"CLAUDE",Blue);
         for (size_t i=0;i<2;++i) {
             const auto reading=mosaico_provider::agy(agy,_lockedAgyGroup,i,epoch);
-            char pct[12],timer[24]; providerPercentage(reading,1,pct); compactTimer(reading,epoch,timer);
+            char pct[12],timer[24]; providerPercentage(reading,pct); compactTimer(reading,epoch,timer);
             auto& row=_followAgyRows[i];
             setText(row.quota,pct,reading.known?quotaLevelColor(reading.bp,reading.stale):ProviderUnknown);
             const auto timerColor=reading.known?(reading.stale?dimCachedColor(Cyan):Cyan):ProviderUnknown;
@@ -2227,7 +2224,7 @@ void CodexMicroView::refreshQuota(uint32_t now) {
             lv_label_set_text(_creditValues[i], buf);
         } else { lv_obj_add_flag(_creditIcons[i], LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(_creditValues[i], LV_OBJ_FLAG_HIDDEN); }
         const bool rawLimitError = std::strcmp(bucket.reached, "rate_limit_reached") == 0;
-        lv_label_set_text(_cardMeta[i], creditMode ? "7D 0%" : weekly >= 0 || rawLimitError ? "" : bucket.reached);
+        lv_label_set_text(_cardMeta[i], creditMode ? "7D 0.0%" : weekly >= 0 || rawLimitError ? "" : bucket.reached);
     }
     if (apiFooterVisible) lv_obj_remove_flag(_apiCreditFooter, LV_OBJ_FLAG_HIDDEN);
     else {
@@ -2393,7 +2390,7 @@ void CodexMicroView::renderTrendHint() {
     const size_t index = trend.available ? mosaico_trend::selected(points, count, start, trend.endEpoch, _trendTouch.epoch) : mosaico_trend::NoPoint;
     char value[24] = "--", date[24] = "", hint[72];
     if (index != mosaico_trend::NoPoint) {
-        percent(points[index].remainingBasisPoints, value, sizeof(value));
+        historyPercent(points[index].remainingBasisPoints, value, sizeof(value));
         tm local{};
         if (MosaicoClock::shanghaiTime(points[index].epoch, local))
             std::strftime(date, sizeof(date), _hourly ? "%H:%M" : "%m/%d %H:%M", &local);

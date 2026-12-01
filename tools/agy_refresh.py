@@ -45,11 +45,6 @@ PAUSE_SIGNALS = {
                                rb"unsupported (?:version|(?:settings )?schema)|"
                                rb"invalid settings|failed to (?:read|parse|load) settings)\b", re.I),
 }
-# Before the CLI loads its keyring, the TUI can briefly look signed out.
-# Remember these hints, but only pause on them if the run produces no live sample.
-LOGIN_HINT = re.compile(rb"\b(?:not (?:logged|signed) (?:in|into)|no credentials|"
-                        rb"please (?:log[ -]?in|sign[ -]?in)|choose an authentication method)\b"
-                        rb"|/auth/login\b", re.I)
 ANSI = re.compile(rb"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
 ATTEMPT_RESULTS = {"ok", "renewed", "timeout", "child_exit", "rejected", quota.STALE_REGRESSION, "executor_error",
                    "ingest_error", INTERRUPTED, *PAUSE_SIGNALS}
@@ -183,7 +178,7 @@ def stop_group(proc: subprocess.Popen) -> None:
 
 
 def run_pty(agy: Path, old: quota.Snapshot | None, started: int, *,
-            clock=time.time, timeout: float = 20, cancelled=lambda: False) -> tuple[str, quota.Snapshot | None]:
+            clock=time.time, timeout: float = 30, cancelled=lambda: False) -> tuple[str, quota.Snapshot | None]:
     if cancelled():
         return INTERRUPTED, None
     with tempfile.TemporaryDirectory(prefix="mosaico-agy-refresh-") as tmp:
@@ -206,12 +201,13 @@ def run_pty(agy: Path, old: quota.Snapshot | None, started: int, *,
                 os.close(slave)
             deadline = time.monotonic() + timeout
             tail = b""
-            login_hint = False
             sample_failure = None
             while not cancelled():
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    return ("login" if login_hint else sample_failure or "timeout"), None
+                    # A startup sign-in banner is not terminal authentication
+                    # evidence. The runner, not AGY, is ending this attempt.
+                    return "timeout", None
                 readable, _, _ = select.select([master], [], [], min(0.1, remaining))
                 eof = False
                 if readable:
@@ -227,7 +223,6 @@ def run_pty(agy: Path, old: quota.Snapshot | None, started: int, *,
                         for category, pattern in PAUSE_SIGNALS.items():
                             if pattern.search(normalized):
                                 return category, None
-                        login_hint |= bool(LOGIN_HINT.search(normalized))
                         tail = (tail + chunk)[-2048:]
                 now = int(clock())
                 sample = quota.read_snapshot(spool, now)
@@ -238,7 +233,7 @@ def run_pty(agy: Path, old: quota.Snapshot | None, started: int, *,
                     if rejection == quota.STALE_REGRESSION:
                         sample_failure = rejection
                 if eof:
-                    return ("login" if login_hint else sample_failure or "child_exit"), None
+                    return (sample_failure or "child_exit"), None
             return INTERRUPTED, None
         finally:
             try:

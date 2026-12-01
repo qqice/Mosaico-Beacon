@@ -46,7 +46,11 @@ class ProviderViewChecks(unittest.TestCase):
     def test_production_constexpr_presentation(self):
         code = r'''
 #include "quota_provider_view.h"
+#include "dot_patterns.h"
+#include <cstring>
+#include <utility>
 using namespace mosaico_provider;
+using mosaico_dot::detail::textLayout;
 constexpr bool readings() {
     constexpr uint64_t now=1796031001;
     AgyQuota sample;
@@ -68,19 +72,47 @@ constexpr bool readings() {
         compactBatteryDots(0)==0 && compactBatteryDots(12)==2 &&
         compactBatteryDots(52)==8 && compactBatteryDots(78)==12 &&
         compactBatteryDots(99)==14 && compactBatteryDots(100)==15 &&
-        roundedTenths(9080)==908 && roundedTenths(7247)==725 && roundedTenths(9999)==999;
+        roundedTenths(9080)==908 && roundedTenths(7247)==725 &&
+        roundedTenths(9994)==999 && roundedTenths(9995)==1000;
 }
 static_assert(readings());
 static_assert(dualRowY(0)+48<262 && dualRowY(1)+48<dualRowY(2));
 static_assert(awakeCardY(0)+128<awakeCardY(1) && awakeCardY(1)+128<=360);
+
+constexpr int FullChars=6; // 100.0%
+constexpr auto dual=textLayout(dualQuotaWidth,48,FullChars,5);
+static_assert(dual.pitch==5 && 42+45<dualQuotaRight-dualQuotaWidth && dualQuotaRight<303);
+constexpr auto followAgy=textLayout(208,50,FullChars,6);
+static_assert(followAgy.pitch==5 && 22+208<239 && 239<250 && 250+208+2<480);
+static_assert(65+32<99 && 99+50<153); // 5H/7D tag, percentage and reset
+constexpr auto followCodex=textLayout(400,90,2*FullChars+1,12);
+static_assert(followCodex.pitch==5 && 40+400+2<480 && 162+90<262);
+constexpr auto awakeAgy=textLayout(203,49,FullChars,5);
+static_assert(awakeAgy.pitch==5 && 20+46<419-35*awakeAgy.pitch && 8+49<92);
+constexpr auto awakeCodexSingle=textLayout(408-40,56,FullChars,8);
+constexpr auto awakeCodexDual=textLayout(198-38,56,FullChars,4);
+static_assert(awakeCodexSingle.pitch==8 && awakeCodexDual.pitch==4);
+static_assert(32<40 && 28<38 && 198<212 && 48+56<160);
+
+int main() {
+    for (const auto& c : {std::pair<unsigned,const char*>{7900,"79.0%"},
+                           {7860,"78.6%"}, {8352,"83.5%"}, {0,"0.0%"}, {4,"0.0%"},
+                           {5,"0.1%"}, {9994,"99.9%"}, {9995,"100.0%"}, {10000,"100.0%"}}) {
+        char actual[12]{};
+        percent(c.first,actual,sizeof(actual));
+        if (std::strcmp(actual,c.second)) return 1;
+    }
+}
 '''
         with tempfile.TemporaryDirectory() as td:
             p = Path(td)/'provider.cpp'
             p.write_text(code, encoding='utf8')
-            r = subprocess.run([find_riscv_gxx(),'-std=c++17','-Wall','-Wextra','-Werror',
-                                '-fsyntax-only','-I'+str(ROOT/'main'),'-I'+str(VIEW),str(p)],
-                               capture_output=True,text=True)
-            self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+            args = ['-std=c++17','-Wall','-Wextra','-Werror','-I'+str(ROOT/'main'),'-I'+str(VIEW),str(p)]
+            binary = Path(td)/'provider'
+            for cmd in ([find_riscv_gxx(),'-fsyntax-only',*args],
+                        [os.getenv('HOST_CXX','c++'),*args,'-o',str(binary)], [str(binary)]):
+                r = subprocess.run(cmd,capture_output=True,text=True)
+                self.assertEqual(r.returncode,0,r.stdout+r.stderr)
 
     def test_bounded_wiring_uses_existing_lock_path(self):
         lock=SOURCE.split('void CodexMicroView::lockDisplay()',1)[1].split('bool CodexMicroView::lockForDebug()',1)[0]
@@ -91,6 +123,11 @@ static_assert(awakeCardY(0)+128<awakeCardY(1) && awakeCardY(1)+128<=360);
             self.assertNotIn(x,ui)
         self.assertIn('mosaico_provider::agy(agy,0,i-1,epoch)',ui) # DUAL always reports Gemini.
         self.assertIn('mosaico_provider::agy(agy,_lockedAgyGroup,i,epoch)',ui)
+        self.assertIn('_agyGroup==0?"CC":"GM"',ui)
+        self.assertIn('_agyGroup==0?"GEMINI":"CLAUDE"',ui)
+        self.assertIn('_lockedAgyGroup==0?"AGY":"CLAUDE"',ui)
+        self.assertEqual(ui.count('providerPercentage(reading,pct)'),3)
+        self.assertIn('else std::snprintf(out,sizeof(out),"--");',SOURCE)
         self.assertIn('icon == Icon::Battery || icon == Icon::BatteryCompact',DOT)
         self.assertIn('compactBattery && s->valid',DOT)
 

@@ -147,18 +147,30 @@ void resumeAndGeometry() {
 
     using mosaico_dot::detail::textLayout;
     constexpr auto title=awakeTitle(true);
-    constexpr auto gemini=textLayout(title.w,title.h,6,5);
+    constexpr auto grouped=textLayout(title.w,title.h,6,5); // GEMINI and CLAUDE
     constexpr auto capped=textLayout(awakeAge.w,awakeAge.h,4,awakeAge.pitch);
-    static_assert(gemini.pitch==4 && gemini.width==138);
+    static_assert(grouped.pitch==4 && grouped.width==138);
     static_assert(awakeTitle(false).x+20==34 && awakeTitle(false).w==212);
     static_assert(title.x+20==102 && title.w==144 && awakeGroup.x+awakeGroup.w+20==96);
-    static_assert(title.x+gemini.x+gemini.width <= awakeAge.right-awakeAge.w);
+    static_assert(title.x+grouped.x+20==105 && title.x+grouped.x+20+grouped.width==243);
+    static_assert(awakeAge.right-awakeAge.w+20==253);
     static_assert(awakeAge.right+20==322 && awakeAge.right <= awakeCodexButtonX-8);
     static_assert(capped.pitch==3 && capped.width==68);
     static_assert(dualCodexAge.right-ageIconSize==410 && dualCodexAge.iconY==158);
     static_assert(dualAgyAge.right==438 && dualAgyAge.iconY==282);
     static_assert(followCodexAge.right==438 && followCodexAge.iconY==127);
     static_assert(followAgyAge.right==438 && followAgyAge.iconY+128==142);
+
+    constexpr auto claude=textLayout(followAgyTitle.w,followAgyTitle.h,6,5);
+    constexpr int left=followAgyTitle.x+claude.x, top=128+followAgyTitle.y+claude.y;
+    static_assert(claude.pitch==5 && left==153 && left+claude.width==326);
+    static_assert(followAgyAge.right-followAgyAge.w==346); // 20 px clear
+    constexpr int shifts[][2]={{0,0},{2,0},{2,2},{0,2},{-2,2},{-2,0},{-2,-2},{0,-2},{2,-2}};
+    for (const auto& shift : shifts) {
+        assert(left+shift[0]>=0 && top+shift[1]>=0);
+        assert(left+claude.width+shift[0]<followAgyAge.right-followAgyAge.w+shift[0]);
+        assert(followAgyAge.right+shift[0]<=480 && top+claude.height+shift[1]<=480);
+    }
 }
 
 int main(int argc,char** argv) {

@@ -141,7 +141,14 @@ def agy_bucket(sample, key, at):
     return bp, end
 
 
-def render(codex, sample, at, selected):
+def quota_percent(bp):
+    if bp is None:
+        return '--'
+    tenths = min(1000, (bp+5)//10)
+    return f'{tenths//10}.{tenths%10}%'
+
+
+def render(codex, sample, at, selected, agy_group='gemini'):
     im = Image.new('RGB', (W,W), '#000000')
     d = ImageDraw.Draw(im)
     def label(x,y,word,size,color):
@@ -166,27 +173,39 @@ def render(codex, sample, at, selected):
             label(174, 25, f'+{caps-3}',18,'#b399f7')
     round_button(330,62,397,94,selected=='codex','CODEX')
     round_button(399,62,457,94,selected=='agy','AGY')
-    title = 'GEMINI' if selected=='agy' else ('Pro100' if codex['buckets'][0].get('plan') == 'prolite' else 'CODEX')
-    text(d, (34,64,286,40),title,5,INK, 'right')
     if selected=='agy':
-        for y, key, window in ((121,'gemini-5h','5H'),(270,'gemini-weekly','7D')):
-            bp, end = agy_bucket(sample, key, at)
+        claude = agy_group == 'claude'
+        grouped = any(agy_bucket(sample,'3p-'+window,at)[0] is not None for window in ('5h','weekly'))
+        if grouped:
+            round_button(34,64,95,102,True,'GM' if claude else 'CC')
+        text(d,(102,64,144,40) if grouped else (34,64,212,40),
+             'CLAUDE' if claude else 'GEMINI',5,INK)
+        prefix = '3p' if claude else 'gemini'
+        for y, key, window in ((121,'5h','5H'),(270,'weekly','7D')):
+            bp, end = agy_bucket(sample, prefix+'-'+key, at)
             d.rounded_rectangle((20,y,459,y+127), 15, fill='#091116', outline='#202b33', width=1)
             text(d,(40,y+12,70,28),window,4,BLUE,'left')
-            text(d,(236,y+8,203,49),f'{bp/100:.2f}%' if bp is not None else '--',5,level(bp),'right')
+            text(d,(236,y+8,203,49),quota_percent(bp),5,level(bp),'right')
             meter(d,40,y+64,400,bp,level(bp))
             timer(y+92,end)
     else:
         bucket = codex['buckets'][0]
-        window = next((v for v in bucket['windows'] if v and v.get('duration_minutes')==10080), {})
-        bp, end = window.get('remaining_bp'), window.get('reset_epoch')
-        icon(d,34,126,28,11,level(bp))
-        text(d,(72,113,370,56),f'{bp//100}%' if bp is not None else '--',6,level(bp))
-        meter(d,34,177,408,bp,level(bp))
-        icon(d,34,238,28,4,CYAN)
-        text(d,(72,224,370,56),minute_text(end-at) if end else '--',6,CYAN)
-        time_bp = min(10000,max(0,(end-at)*10000//(7*86400))) if end else None
-        meter(d,34,289,408,time_bp,CYAN)
+        text(d,(34,64,286,40),'Pro100' if bucket.get('plan') == 'prolite' else 'CODEX',5,INK,'right')
+        windows = [win for win in bucket['windows'] if win] or [{}]
+        single = len(windows) == 1
+        for i, window in enumerate(windows):
+            x, width, offset, pitch = (34,408,40,8) if single else (34+i*212,198,38,4)
+            bp, end = window.get('remaining_bp'), window.get('reset_epoch')
+            if end and end <= at:
+                bp = None
+            icon(d,x,126,32 if single else 28,11,level(bp))
+            text(d,(x+offset,113,width-offset,56),quota_percent(bp),pitch,level(bp))
+            meter(d,x,177,width,bp,level(bp))
+            icon(d,x,238,32 if single else 28,4,CYAN)
+            text(d,(x+offset,224,width-offset,56),minute_text(end-at) if end else '--',pitch,CYAN)
+            duration = window.get('duration_minutes',0)*60
+            time_bp = min(10000,max(0,(end-at)*10000//duration)) if end and duration else None
+            meter(d,x,289,width,time_bp,CYAN)
         credit = bucket.get('credits',{}).get('balance')
         if credit is not None:
             icon(d,34,350,28,'coin',GOLD)
@@ -204,17 +223,11 @@ def render(codex, sample, at, selected):
     return im
 
 
-def lock_window(bp, end, at, decimals):
+def lock_window(bp, end, at):
     """A reset boundary invalidates remaining quota until a new snapshot arrives."""
     if type(bp) is not int or not 0 <= bp <= 10000 or type(end) is not int or end <= at:
         return '--', '--', None
-    if decimals:
-        # Do not round a value strictly below full to 100.0%.
-        tenths = 1000 if bp == 10000 else min(999, (bp+5)//10)
-        quota = f'{tenths//10}.{tenths%10}%'
-    else:
-        quota = f'{bp//100}%'
-    return quota, minute_text(end-at), bp
+    return quota_percent(bp), minute_text(end-at), bp
 
 
 def battery_color(soc):
@@ -287,25 +300,25 @@ def render_locked(codex, sample, at, power=BATTERY_DEMOS['normal']):
     def heading(y, name, color):
         text(d,(42,y,120,31),name,4,color,'left')
 
-    def row(y, tag, bp, end, decimals):
-        quota, reset, known = lock_window(bp,end,at,decimals)
+    def row(y, tag, bp, end):
+        quota, reset, known = lock_window(bp,end,at)
         text(d,(42,y,65,48),tag,4,'#96a4af','left')
-        text(d,(126,y,161,48),quota,5,level(known),'right')
+        text(d,(112,y,175,48),quota,5,level(known),'right')
         text(d,(303,y,135,48),reset,4,CYAN if known is not None else MUTED,'right')
 
     heading(157,'CODEX',INK)
     icon(d,410,158,28,4,CYAN)
     bucket = codex['buckets'][0]
     weekly = next((v for v in bucket['windows'] if v and v.get('duration_minutes') == 10080),{})
-    row(194,'7D',weekly.get('remaining_bp'),weekly.get('reset_epoch'),False)
+    row(194,'7D',weekly.get('remaining_bp'),weekly.get('reset_epoch'))
     d.line((42,262,437,262),fill='#29353d',width=1)
     heading(281,'AGY',BLUE)
-    row(320,'5H',*agy_bucket(sample,'gemini-5h',at),True)
-    row(381,'7D',*agy_bucket(sample,'gemini-weekly',at),True)
+    row(320,'5H',*agy_bucket(sample,'gemini-5h',at))
+    row(381,'7D',*agy_bucket(sample,'gemini-weekly',at))
     return im
 
 
-def render_lock_follow(codex, sample, at, provider, power=BATTERY_DEMOS['normal']):
+def render_lock_follow(codex, sample, at, provider, power=BATTERY_DEMOS['normal'], agy_group='gemini'):
     """Legacy clock/large quota/countdown hierarchy, scoped to one provider."""
     im = Image.new('RGB',(W,W),'#000000')
     d = ImageDraw.Draw(im)
@@ -323,15 +336,19 @@ def render_lock_follow(codex, sample, at, provider, power=BATTERY_DEMOS['normal'
     if provider == 'codex':
         text(d,(60,128,360,32),'CODEX',4,INK)
         bucket = codex['buckets'][0]
-        weekly = next((v for v in bucket['windows'] if v and v.get('duration_minutes')==10080),{})
-        quota, reset, known = lock_window(weekly.get('remaining_bp'),weekly.get('reset_epoch'),at,False)
+        windows = [lock_window(v.get('remaining_bp'),v.get('reset_epoch'),at) for v in bucket['windows'] if v]
+        quota = ' '.join(win[0] for win in windows) or '--'
+        reset = ' '.join(win[1] for win in windows) or '--'
+        known = next((win[2] for win in windows if win[2] is not None),None)
         text(d,(40,162,400,90),quota,12,level(known))
         countdown(40,262,400,6,reset,known)
     elif provider == 'agy':
-        text(d,(60,137,360,38),'AGY',5,BLUE)
+        claude = agy_group == 'claude'
+        text(d,(60,137,360,38),'CLAUDE' if claude else 'AGY',5,BLUE)
         d.line((239,195,239,307),fill='#29353d',width=1)
-        for x, tag, key in ((22,'5H','gemini-5h'),(250,'7D','gemini-weekly')):
-            quota, reset, known = lock_window(*agy_bucket(sample,key,at),at,True)
+        prefix = '3p' if claude else 'gemini'
+        for x, tag, key in ((22,'5H','5h'),(250,'7D','weekly')):
+            quota, reset, known = lock_window(*agy_bucket(sample,prefix+'-'+key,at),at)
             text(d,(x,193,208,32),tag,4,'#96a4af')
             text(d,(x,227,208,50),quota,6,level(known))
             countdown(x,281,208,4,reset,known)
@@ -396,12 +413,13 @@ draw();</script>'''
     (out/'mosaico-lock-modes.html').write_text(html.replace('ASSETS',json.dumps(assets)).replace('STAMP',json.dumps(stamp)),encoding='utf-8')
 
 
-def export_lock_modes(codex, agy, at, out):
+def export_lock_modes(codex, agy, at, out, agy_group):
     def frames(power):
         return {'lockDual':render_locked(codex,agy,at,power),
                 'lockCodex':render_lock_follow(codex,agy,at,'codex',power),
-                'lockAgy':render_lock_follow(codex,agy,at,'agy',power)}
-    title = {'lockDual':'DUAL', 'lockCodex':'FOLLOW / CODEX','lockAgy':'FOLLOW / AGY'}
+                'lockAgy':render_lock_follow(codex,agy,at,'agy',power,agy_group)}
+    title = {'lockDual':'DUAL', 'lockCodex':'FOLLOW / CODEX',
+             'lockAgy':'FOLLOW / '+('CLAUDE' if agy_group=='claude' else 'AGY')}
     sheet = Image.new('RGB',(1488,528),'#151c23')
     draw = ImageDraw.Draw(sheet)
     names = {}
@@ -417,7 +435,7 @@ def export_lock_modes(codex, agy, at, out):
     sheet.save(out/'mosaico-lock-modes.png',optimize=True)
     for key in ('codex','agy'):
         names[key]=f'awake-{key}.png'
-        render(codex,agy,at,key).save(out/names[key],optimize=True)
+        render(codex,agy,at,key,agy_group).save(out/names[key],optimize=True)
     stamp = datetime.fromtimestamp(at,SH).strftime('%m-%d %H:%M:%S')
     write_lock_simulator(out,names,f'真实快照定格于 {stamp}（北京时间）')
 
@@ -448,6 +466,7 @@ def main():
     p.add_argument('--agy',type=Path,required=True)
     p.add_argument('--at',type=int,required=True,help='freeze screen in Unix seconds; countdowns do not pretend to be live')
     p.add_argument('--out',type=Path,required=True)
+    p.add_argument('--agy-group',choices=('gemini','claude'),default='gemini',help='select the Awake/FOLLOW group')
     output = p.add_mutually_exclusive_group()
     output.add_argument('--lock-only',action='store_true',help='export the dual-provider lock screen only')
     output.add_argument('--lock-modes',action='store_true',help='export both lock layouts and the interactive settings preview')
@@ -457,23 +476,24 @@ def main():
     agy=next(row for row in reversed(events) if row.get('model_response_seen') and row.get('quota_present'))
     assert codex.get('available') is True and codex['buckets'][0]['id']=='codex'
     assert max(codex['captured_epoch'],agy['observed_epoch']) <= args.at
-    assert agy_bucket(agy,'3p-5h',args.at)==(None,None) and agy_bucket(agy,'3p-weekly',args.at)==(None,None), 'revisit group-selector eligibility if a real third-party group arrives'
+    if args.agy_group=='claude' and all(agy_bucket(agy,'3p-'+key,args.at)[0] is None for key in ('5h','weekly')):
+        p.error('Claude is not selectable without at least one live Claude window')
     args.out.mkdir(parents=True,exist_ok=True)
     if args.lock_modes:
-        export_lock_modes(codex,agy,args.at,args.out)
+        export_lock_modes(codex,agy,args.at,args.out,args.agy_group)
         return
     render_locked(codex,agy,args.at).save(args.out/'mosaico-lockscreen.png',optimize=True)
     if args.lock_only:
         return
     names={key:f'mosaico-{key}.png' for key in ('codex','agy')}
-    frames={k:render(codex,agy,args.at,k) for k in names}
+    frames={k:render(codex,agy,args.at,k,args.agy_group) for k in names}
     for key,im in frames.items():
         im.save(args.out/names[key],optimize=True)
     panel=Image.new('RGB',(1004,528),'#151c23')
     draw=ImageDraw.Draw(panel)
     for x,k in ((14,'codex'),(510,'agy')):
         panel.paste(frames[k],(x,36))
-        draw.text((x+8,7), 'CODEX' if k=='codex' else 'AGY / GEMINI',fill=INK,font=font(17),anchor='lt')
+        draw.text((x+8,7), 'CODEX' if k=='codex' else 'AGY / '+args.agy_group.upper(),fill=INK,font=font(17),anchor='lt')
     panel.save(args.out/'mosaico-quota-comparison.png',optimize=True)
     def fmt(epoch):return datetime.fromtimestamp(epoch,SH).strftime('%m-%d %H:%M:%S')
     write_interactive(args.out,names,{key:f'真实快照 · {fmt(when)} ｜ 模拟器定格 {fmt(args.at)}（北京时间）' for key,when in [('codex',codex['captured_epoch']),('agy',agy['observed_epoch'])]})

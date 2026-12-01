@@ -25,10 +25,11 @@ ESP-Mosaico（ESP32-S31）硬件监看 Codex、Antigravity 额度、历史和会
 - AGY 主动刷新：Stop + 5h 边界、默认关闭的 20–30 分钟兜底、隔离 PTY；有效且非退化的不变样本可续活，已过期 5h 槽（含落盘时已过期）按槽和 reset 去重待办。
 - AGY 防倒灌：2026-12-01 macmini 旧进程样本回归测试；被动捕获/导入保留未过期窗口，主动刷新另拒绝已过期 5h 与倒退 reset，拒绝不续活快照。
 - 主动刷新统一门控：600 s 冷却、滚动 24 h 最多 48 次、10/20/40/80 min 退避、连续第 5 次失败或明确登录/限流/不兼容暂停 24 h；不改上游时间字段。
-- AGY 冷启先出现临时未登录，再从钥匙串加载未过期凭据并完成本地 OAuth；短暂登录提示不再中断采样，若退出或超时且没有有效样本仍暂停。调度状态持久化脱敏结果、起始时间和延迟，兼容旧 v1。
-- SOC：可信原生 `85%`；脱钩且有同会话可信 RM/满充锚点时仅 UI 显示 RawCC `~42%`；无锚点、计数异常或持续低压与估值冲突显示 `3.62V`，仍提示充电。BLE 只报原生可信百分比；原始诊断及 OTA/NAND 门槛不变。
+- AGY 01:09:11 短暂登出提示后本地 OAuth 成功，旧 20 s 截止错记 `login`（21,294 ms）；本分支改为 30 s，截止走普通退避；明确 401/终态认证失败仍暂停 24 h，不改生产状态。
+- SOC：保留 FC+充电见证路径；FC=0 时也允许 ≥10 s 连续有效满容（SOC 100、RM=FCC、≥4160 mV、瞬时/均值 −3..25 mA）建立 Tier 2 `~100%` 锚点。RawCC 跟踪，两窗一致恢复 Tier 1；低压警告退 Tier 3。BLE、原始诊断及保护门槛不变。
 - BQ 冷重配等 ≥10 秒外部供电证据（USB 枚举且非放电，或瞬时/均值均为正充电）；下一次既有无线电空闲检查再试。热态全 profile 匹配照常跳过；被拒的未入 CFG 事务须验证已重新 SEALED，否则终止。真实 63 点回放全程为电压，第 5 点锁存。
 - R92 `0.13.98-r92-quota-age`：三类额度页独立显示 Codex/AGY 年龄（<60 s 蓝青沙漏，之后暗橙分钟数，封顶 `30m+`，未知隐藏）；不增网络/唤醒。Mac 签发证据见 `.artifacts/mosaico/r92-quota-age-<shortsha>/verification.txt`；COM12 与 `ota_0 VALID` 由主控另验。
+- 本分支：Awake/FOLLOW 显示 CLAUDE，分组键 CC/GM；所有 Awake/锁屏额度保留一位小数，不改 `3p-5h` / `3p-weekly`、诊断字段或电池格式；未合并、部署、OTA 或刷机。
 
 ## 4. 最小验证命令
 在仓库根目录使用有 `pyserial` 的 Python（可用 ESP-IDF venv）；macOS 用 `python3`，Windows 在已激活的 venv 中用 `python` 替代：
@@ -40,8 +41,7 @@ python3 -m unittest discover -s tools -p test_mosaico_locked_refresh.py
 python3 -m unittest discover -s tools -p test_mosaico_settings_console.py
 ```
 编译器按 `CXX`（可执行文件名或路径）、`PATH` 中的 `riscv32-esp-elf-g++`、`IDF_TOOLS_PATH` 下的工具目录、`~/.espressif/tools`、Windows 的 `C:\Espressif\tools` 顺序查找。
-macmini 配额年龄分支：C++17 年龄 4、provider 2、locked 6、settings 8、gauge 9 项均通过；ESP-IDF v6.1.1 S31 dual-v2 完整构建通过。AGY 心跳历史回归 17/13/2 项通过；均不等同于上板验收。
-AGY 主动刷新分支在 macmini：默认 Python 3.15.2 与 CLT Python 3.9.6 均通过刷新 17、AGY 18、quota service 13 项；PTY 单测只用本地假子进程。
+本分支 macmini：Python 3.15.2 / CLT 3.9.6 各通过 85 项（gauge/provider/age/locked/settings/refresh/agy/service：12/2/4/6/8/20/20/13）；ESP-IDF v6.1.1 S31 dual-v2 干净构建通过。均不等同于上板或生产验收。
 
 ## 5. 已知坑点与当前阻塞项
 - `.worktreeinclude` 无复制条目；上述最小验证只需本机 Python/pyserial 和可发现的 C++17 工具链。
