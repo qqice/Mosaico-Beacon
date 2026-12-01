@@ -246,8 +246,33 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(quota.read_snapshot(self.source, self.now), new)
         summary = self.log[-1]
         self.assertEqual(set(summary), {"result", "latency_ms", "known", "disabled", "unknown", "live"})
-        self.assertEqual((summary["result"], summary["known"], summary["unknown"]), ("published", 1, 2))
+        self.assertEqual((summary["result"], summary["known"], summary["unknown"]), ("renewed", 1, 2))
+        state = self.state_value()
+        self.assertEqual((state.last_result, state.last_run_epoch), ("renewed", self.now))
+        self.assertEqual(state.last_latency_ms, summary["latency_ms"])
+        self.assertGreaterEqual(state.last_latency_ms, 0)
+        self.assertEqual(self.tick(), "idle")
+        self.assertEqual(self.state_value(), state)
         self.assertIsNone(quota.AgyQuotaStore(self.source).status(self.now)[0]["upstream_epoch"])
+
+    def test_legacy_state_keeps_pause_and_budget_then_records_only_enum(self):
+        before = dict(version=1, last_stop_epoch=self.now, pending_resets=[], next_fallback_epoch=0,
+                      starts=[self.now-800], failures=1, blocked_until=self.now+1)
+        self.state.write_text(json.dumps(before))
+        self.assertIsNone(self.state_value().last_result)
+        self.assertEqual(self.tick(), "backoff")
+        self.assertEqual(json.loads(self.state.read_text()), before)
+        self.now += 1
+        self.assertEqual(self.tick(lambda *_: ("login", None)), "login")
+        doc = json.loads(self.state.read_text())
+        self.assertEqual(set(doc) - set(before), {"last_result", "last_latency_ms", "last_run_epoch"})
+        self.assertEqual((doc["last_result"], doc["last_run_epoch"], doc["starts"]),
+                         ("login", self.now, before["starts"]+[self.now]))
+        self.assertGreaterEqual(doc["last_latency_ms"], 0)
+        self.assertEqual(doc["blocked_until"], self.now + refresh.DAY)
+        doc["last_result"] = "fixture-not-an-enum"
+        self.state.write_text(json.dumps(doc))
+        self.assertEqual(self.tick(), "state_error")
 
     def test_reset_evolution_after_success_clears_only_advanced_slot(self):
         expired = self.now - 60
@@ -322,7 +347,7 @@ class PtyTests(unittest.TestCase):
                 time.sleep(0.02)
         return result
 
-    def test_real_capture_no_quota_then_valid_snapshot_and_clean_exit(self):
+    def test_real_capture_bootstrap_login_hint_then_valid_snapshot_and_clean_exit(self):
         result, payload = self.run_fake("""
             import datetime as dt
             config = json.loads(settings.read_text())
@@ -332,6 +357,7 @@ class PtyTests(unittest.TestCase):
             assert argv[2] == '--source' and argv[4:] == ['capture']
             spool = Path(argv[3])
             assert spool.parent == Path.cwd()
+            os.write(1, b'Not logged in. Please sign in to CLI\\n')
             subprocess.run(argv, input=b'{}', check=True)
             assert not spool.exists()
             health = spool.with_name(spool.name + '.health.json')
@@ -343,6 +369,11 @@ class PtyTests(unittest.TestCase):
         """, timeout=8)
         self.assertEqual(result, "sample")
         self.assertEqual(payload.windows[0].remaining_bp, 4200)
+
+    def test_login_hint_without_quota_still_pauses_at_eof(self):
+        self.assertEqual(self.run_fake("""
+            os.write(1, b'Not logged into Antigravity\\n')
+        """), ("login", None))
 
     def test_timeout_signals_and_reaps_leader_without_input(self):
         status, payload = self.run_fake("""
@@ -377,7 +408,7 @@ class PtyTests(unittest.TestCase):
 
     def test_real_pty_classifies_split_colored_tui_failures(self):
         for category, fragments in {
-            "login": (b"\x1b[31mPlease sign", b" in\x1b[0m"),
+            "login": (b"\x1b[31mHTTP ", b"401\x1b[0m"),
             "rate_limit": (b"HTTP ", b"429"),
             "incompatible": (b"Unknown opt", b"ion --settings"),
         }.items():

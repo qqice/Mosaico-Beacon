@@ -37,9 +37,7 @@ QUOTA_TOOL = Path(quota.__file__).resolve()
 INTERRUPTED = "interrupted"
 
 PAUSE_SIGNALS = {
-    "login": re.compile(rb"\b(?:sign[ -]?in required|please (?:log[ -]?in|sign[ -]?in)|"
-                        rb"(?:log[ -]?in|authentication) required|not (?:logged|signed) in|"
-                        rb"no credentials|choose an authentication method|/auth/login|"
+    "login": re.compile(rb"\b(?:sign[ -]?in required|(?:log[ -]?in|authentication) required|"
                         rb"(?:http|status(?: code)?)[ :]+401)\b", re.I),
     "rate_limit": re.compile(rb"\b(?:rate[ -]limit(?:ed| exceeded)?|too many requests|"
                              rb"resource_exhausted|(?:http|status(?: code)?)[ :]+429)\b", re.I),
@@ -47,7 +45,15 @@ PAUSE_SIGNALS = {
                                rb"unsupported (?:version|(?:settings )?schema)|"
                                rb"invalid settings|failed to (?:read|parse|load) settings)\b", re.I),
 }
+# Before the CLI loads its keyring, the TUI can briefly look signed out.
+# Remember these hints, but only pause on them if the run produces no live sample.
+LOGIN_HINT = re.compile(rb"\b(?:not (?:logged|signed) (?:in|into)|no credentials|"
+                        rb"please (?:log[ -]?in|sign[ -]?in)|choose an authentication method)\b"
+                        rb"|/auth/login\b", re.I)
 ANSI = re.compile(rb"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
+ATTEMPT_RESULTS = {"ok", "renewed", "timeout", "child_exit", "rejected", "executor_error",
+                   "ingest_error", INTERRUPTED, *PAUSE_SIGNALS}
+RUN_FIELDS = {"last_result", "last_run_epoch", "last_latency_ms"}
 
 
 @dataclass
@@ -59,6 +65,9 @@ class State:
     starts: list[int] = field(default_factory=list)
     failures: int = 0
     blocked_until: int = 0
+    last_result: str | None = None
+    last_run_epoch: int | None = None
+    last_latency_ms: int | None = None
 
 
 def lock_path(path: Path) -> Path:
@@ -71,9 +80,15 @@ def load_state(path: Path) -> State:
     except FileNotFoundError:
         return State()
     values = quota._decode(raw, quota.MAX_SNAPSHOT)
-    if values.keys() != vars(State()).keys():
+    fields = vars(State()).keys()
+    if values.keys() not in (fields, fields - RUN_FIELDS):
         raise ValueError("invalid refresh state fields")
     state = State(**values)
+    if (state.last_result, state.last_run_epoch, state.last_latency_ms) != (None, None, None):
+        if (not isinstance(state.last_result, str) or state.last_result not in ATTEMPT_RESULTS
+                or not quota.epoch(state.last_run_epoch)
+                or type(state.last_latency_ms) is not int or state.last_latency_ms < 0):
+            raise ValueError("invalid refresh run summary")
     if (type(state.version) is not int or state.version != 1
             or any(not (type(v) is int and 0 <= v <= quota.UINT32_MAX)
                    for v in (state.last_stop_epoch, state.next_fallback_epoch, state.blocked_until))
@@ -191,10 +206,11 @@ def run_pty(agy: Path, old: quota.Snapshot | None, started: int, *,
                 os.close(slave)
             deadline = time.monotonic() + timeout
             tail = b""
+            login_hint = False
             while not cancelled():
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    return "timeout", None
+                    return ("login" if login_hint else "timeout"), None
                 readable, _, _ = select.select([master], [], [], min(0.1, remaining))
                 eof = False
                 if readable:
@@ -210,13 +226,14 @@ def run_pty(agy: Path, old: quota.Snapshot | None, started: int, *,
                         for category, pattern in PAUSE_SIGNALS.items():
                             if pattern.search(normalized):
                                 return category, None
+                        login_hint |= bool(LOGIN_HINT.search(normalized))
                         tail = (tail + chunk)[-2048:]
                 now = int(clock())
                 sample = quota.read_snapshot(spool, now)
                 if sample and sample.observed_epoch >= started and quota.active_candidate(sample, old, now):
                     return "sample", sample
                 if eof:
-                    return "child_exit", None
+                    return ("login" if login_hint else "child_exit"), None
             return INTERRUPTED, None
         finally:
             try:
@@ -275,6 +292,7 @@ def tick(state_path: Path, source: Path, refresh, *, fallback_enabled=False,
             # Pre-charge both the rolling budget and the pessimistic crash outcome.
             failures_before = state.failures
             record_failure(state, now)
+            state.last_result, state.last_run_epoch, state.last_latency_ms = INTERRUPTED, now, 0
             save_state(state_path, state)
             begin = time.monotonic()
             try:
@@ -293,16 +311,21 @@ def tick(state_path: Path, source: Path, refresh, *, fallback_enabled=False,
             finished = int(clock())
             if result == "published":
                 state.failures = state.blocked_until = 0
+                state.last_result = "renewed" if current and current.windows == sample.windows else "ok"
                 # Even if immediately superseded, ingest proved this sample was current.
                 reconcile(state, sample, finished)
                 reconcile(state, quota.read_snapshot(source, finished), finished)
             else:
                 state.failures = failures_before
                 record_failure(state, finished, pause=result in PAUSE_SIGNALS)
+                if result not in ATTEMPT_RESULTS:
+                    raise ValueError("invalid refresh result")
+                state.last_result = result
+            state.last_latency_ms = round((time.monotonic() - begin) * 1000)
             save_state(state_path, state)
 
             windows = sample.windows if sample else ()
-            print(json.dumps({"result": result, "latency_ms": round((time.monotonic() - begin) * 1000),
+            print(json.dumps({"result": state.last_result, "latency_ms": state.last_latency_ms,
                               "known": sum(w.state == "known" for w in windows),
                               "disabled": sum(w.state == "disabled" for w in windows),
                               "unknown": sum(w.state == "unknown" for w in windows),

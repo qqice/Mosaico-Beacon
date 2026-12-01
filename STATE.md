@@ -23,7 +23,8 @@ ESP-Mosaico（ESP32-S31）硬件监看 Codex、Antigravity 额度、历史和会
 - 保留 Windows 迁移基线 `b4f9fd9`（`backup/pre-orca-migration`）；主机设置支持 `lock_view_follow`、`smart_keepalive`。
 - AGY 被动采集：合法不变样本每 60 秒续活 `observed_epoch`，数值变更立即写；健康侧车不含原文。SSH v1 快照和固件 v2/v3 字段保持兼容。
 - `agy-refresh-impl`：Stop + 5h 边界、默认关闭的 20–30 分钟兜底、隔离 PTY；非退化且仍有有效窗口的不变样本可经显式 active ingest 续活，未演进的 reset 保留待办。
-- 主动刷新统一门控：600 s 冷却、滚动 24 h 最多 48 次、10/20/40/80 min 退避、连续第 5 次失败或登录/限流/不兼容暂停 24 h；不改上游时间字段。
+- 主动刷新统一门控：600 s 冷却、滚动 24 h 最多 48 次、10/20/40/80 min 退避、连续第 5 次失败或明确登录/限流/不兼容暂停 24 h；不改上游时间字段。
+- AGY 冷启先出现临时未登录，再从钥匙串加载未过期凭据并完成本地 OAuth；短暂登录提示不再中断采样，若退出或超时且没有有效样本仍暂停。调度状态持久化脱敏结果、起始时间和延迟，兼容旧 v1。
 
 ## 4. 最小验证命令
 在仓库根目录使用有 `pyserial` 的 Python（可用 ESP-IDF venv）；macOS 用 `python3`，Windows 在已激活的 venv 中用 `python` 替代：
@@ -36,13 +37,13 @@ python3 -m unittest discover -s tools -p test_mosaico_settings_console.py
 macmini：ESP-IDF Python 3.13.5、自动发现的 RISC-V GCC 15.2.0，三组 2/6/8 项全通过；Windows 历史记录为改动前额度界面 2 项通过，本轮未在 Windows 重跑。
 这些检查不等同于完整固件构建或上板验收。
 AGY 心跳分支在 macmini 实测：AGY 17、quota service 13、provider view 2 项均通过；Command Line Tools Python 另跑 AGY 17 项通过。
-AGY 主动刷新分支在 macmini：默认 Python 3.15.2 与 CLT Python 3.9.6 均通过刷新 15、AGY 18、quota service 13 项；PTY 只用本地假子进程。
+AGY 主动刷新分支在 macmini：默认 Python 3.15.2 与 CLT Python 3.9.6 均通过刷新 17、AGY 18、quota service 13 项；PTY 单测只用本地假子进程。
 
 ## 5. 已知坑点与当前阻塞项
 - `.worktreeinclude` 无复制条目；上述最小验证只需本机 Python/pyserial 和可发现的 C++17 工具链。
 - 完整构建用 ESP-IDF 6.1.1；每个 Worktree 用 `fetch_repos.py` 按 `repos.json` 重建忽略的 `components/` 依赖，IDF 生成 `managed_components/`、`sdkconfig` 和构建输出。
 - Mac 生产配置、AGY 快照、钥匙串与 OTA 签名材料不复制；独立联调按 `docs/macos-service.md`、`docs/antigravity-quota.md` 另行配置。
-- AGY 主动刷新仅离线验证，未运行真实 AGY、未动生产和 hooks；生产部署须另获批准，先用隔离路径跨实际 5h 重置，确认 LaunchAgent 身份、无残留和被动采集无回归；Chat/ACP 覆盖未验证。
+- macmini 已加载主动刷新及方案 B；首次受控验收因启动提示误触发暂停，修复后的单次生产验收以部署记录为准。真实 5h 跨界长期运行和 Chat/ACP 覆盖仍待验证。
 - MicroLink 迁移验证：75 项中 72 通过，3 项旧基线夹具失败已对照复现（DERP event trace 两项、Tailnet startup budget 一项）；不修改它们。
 
 ## 6. S31 OTA 构建与恢复
