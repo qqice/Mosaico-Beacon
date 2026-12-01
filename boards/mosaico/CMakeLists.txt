@@ -17,7 +17,7 @@ set(EXTRA_COMPONENT_DIRS
  "${STOPWATCH_ROOT}/components/microlink-source/components/microlink/components/wireguard_lwip")
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 if(NOT DEFINED PROJECT_VER)
-    set(PROJECT_VER "0.13.97-r91-gauge-trust")
+    set(PROJECT_VER "0.13.98-r92-quota-age")
 endif()
 project(Stopwatch-Mosaico)
 

@@ -28,7 +28,7 @@ ESP-Mosaico（ESP32-S31）硬件监看 Codex、Antigravity 额度、历史和会
 - AGY 冷启先出现临时未登录，再从钥匙串加载未过期凭据并完成本地 OAuth；短暂登录提示不再中断采样，若退出或超时且没有有效样本仍暂停。调度状态持久化脱敏结果、起始时间和延迟，兼容旧 v1。
 - SOC：可信原生 `85%`；脱钩且有同会话可信 RM/满充锚点时仅 UI 显示 RawCC `~42%`；无锚点、计数异常或持续低压与估值冲突显示 `3.62V`，仍提示充电。BLE 只报原生可信百分比；原始诊断及 OTA/NAND 门槛不变。
 - BQ 冷重配等 ≥10 秒外部供电证据（USB 枚举且非放电，或瞬时/均值均为正充电）；下一次既有无线电空闲检查再试。热态全 profile 匹配照常跳过；被拒的未入 CFG 事务须验证已重新 SEALED，否则终止。真实 63 点回放全程为电压，第 5 点锁存。
-- `quota-age-ui-preview`：DUAL、FOLLOW、点亮额度页按供应商独立显示年龄；<60 s 用蓝青沙漏，之后用暗橙分钟数（上限 `30m+`），未知隐藏。仅用既有缓存及单调时钟，不增网络/唤醒；未合并、发布或上板。
+- R92 `0.13.98-r92-quota-age`：三类额度页独立显示 Codex/AGY 年龄（<60 s 蓝青沙漏，之后暗橙分钟数，封顶 `30m+`，未知隐藏）；不增网络/唤醒。Mac 签发证据见 `.artifacts/mosaico/r92-quota-age-<shortsha>/verification.txt`；COM12 与 `ota_0 VALID` 由主控另验。
 
 ## 4. 最小验证命令
 在仓库根目录使用有 `pyserial` 的 Python（可用 ESP-IDF venv）；macOS 用 `python3`，Windows 在已激活的 venv 中用 `python` 替代：
