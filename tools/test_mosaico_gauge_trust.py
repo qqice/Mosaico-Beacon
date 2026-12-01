@@ -307,7 +307,7 @@ void measured_full() {
         w.s.currentMa = w.s.averageMa = 0;
         w.s.fullCharge = true;
         w.step(0,0,10000);
-        assert(w.g.reading().source == Source::VoltageFallback); // no HW validation yet
+        assert(w.g.reading().source == (witnessed ? Source::SoftwareEstimated : Source::VoltageFallback));
         w.s.currentMa = w.s.averageMa = -80;
         w.s.fullCharge = false;
         w.step(0,0);
@@ -323,6 +323,75 @@ void measured_full() {
     }
 }
 
+void observe_full(Walk& w, bool reset, unsigned duration = 10000) {
+    w.s.voltageMv = 4200;
+    w.s.currentMa = w.s.averageMa = 70;
+    w.s.remainingMah = 64;
+    w.step(0,0,10000);
+    w.step(-1,-1,duration);
+    w.s.currentMa = w.s.averageMa = 0;
+    w.s.fullCharge = true;
+    w.step(reset ? -int(w.s.rawCc) : 0,0,10000);
+}
+
+void discharge_from_full(Walk& w) {
+    w.s.currentMa = w.s.averageMa = -80;
+    w.s.fullCharge = false;
+    w.step(0,0);
+}
+
+void expect_text(const Walk& w, const char* expected) {
+    char text[24];
+    w.g.reading().format(text,sizeof(text),w.g.chargeSoon());
+    assert(std::strcmp(text,expected) == 0);
+}
+
+void full_tier_transitions() {
+    for (bool reset : {false,true}) {
+        Walk w;
+        observe_full(w,reset);
+        assert(w.g.trust() == Trust::Unknown);
+        assert(!reset || w.s.rawCc == 0);
+        assert(w.g.reading().source == Source::SoftwareEstimated);
+        expect_text(w,"~100%");
+        discharge_from_full(w);
+        for (unsigned i=0; i<3; ++i) w.step(1,1);
+        expect_text(w,"~95%");
+        w.step(1,1); w.step(1,1);
+        assert(w.g.reading().source == Source::SoftwareEstimated);
+        w.window();
+        assert(w.g.trust() == Trust::Trusted && w.g.reading().source == Source::Hardware);
+        expect_text(w,"85%");
+    }
+    Walk transient;
+    observe_full(transient,true,9999);
+    assert(transient.g.reading().source == Source::VoltageFallback);
+
+    Walk w;
+    w.step(0,0);
+    for (unsigned i=0; i<5; ++i) w.step(1,0);
+    assert(w.g.trust() == Trust::Untrusted && w.g.reading().source == Source::VoltageFallback);
+    observe_full(w,true);
+    assert(w.s.rawCc == 0 && w.g.trust() == Trust::Untrusted);
+    expect_text(w,"~100%");
+    discharge_from_full(w);
+    for (unsigned i=0; i<52; ++i) w.step(1,0);
+    expect_text(w,"~20%"); // The anchor is still valid even after the warning.
+    w.s.voltageMv = 3620;
+    w.step(0,0,5000); w.step(0,0,5000);
+    assert(!w.g.chargeSoon() && w.g.reading().source == Source::SoftwareEstimated);
+    w.step(0,0,5000);
+    assert(w.g.chargeSoon() && w.g.reading().source == Source::VoltageFallback);
+    expect_text(w,"CHARGE 3.62V");
+
+    w.step(0,51); // EDV settles RM; not itself evidence of tracking.
+    w.window();
+    assert(w.g.trust() == Trust::Untrusted && w.g.reading().source == Source::VoltageFallback);
+    w.window();
+    assert(w.g.trust() == Trust::Trusted && w.g.reading().source == Source::Hardware);
+    expect_text(w,"6%");
+}
+
 void cold_reprovision(); // Actual adapter and HAL reseal code below.
 
 int main(int argc, char** argv) {
@@ -335,6 +404,7 @@ int main(int argc, char** argv) {
     else if (which == "voltage") loaded_voltage();
     else if (which == "anchored") anchored();
     else if (which == "full") measured_full();
+    else if (which == "transitions") full_tier_transitions();
     else if (which == "cold") cold_reprovision();
     else return 1;
 }
@@ -530,6 +600,9 @@ class GaugeTrustTests(unittest.TestCase):
 
     def test_full_charge_requires_a_same_session_witness(self):
         self.run_case("full")
+
+    def test_full_anchor_and_warning_tier_transitions(self):
+        self.run_case("transitions")
 
     def test_cold_profile_power_gate_and_reseal(self):
         self.run_case("cold")

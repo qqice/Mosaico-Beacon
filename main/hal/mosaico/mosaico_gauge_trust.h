@@ -46,7 +46,7 @@ public:
         if (state == Trust::Trusted && previous.readable && previous.eligible &&
             previous.counterValid && !warning)
             return {Source::Hardware, previous.soc, previous.voltageMv};
-        if (state == Trust::Untrusted && estimateFcc)
+        if (state != Trust::Trusted && estimateFcc && !warning)
             return {Source::SoftwareEstimated, estimatedPercent(), previous.voltageMv};
         return {Source::VoltageFallback, std::nullopt, previous.readable ? previous.voltageMv : uint16_t(0)};
     }
@@ -66,12 +66,15 @@ public:
         const bool ccReset = consecutive && previous.counterValid && sample.counterValid &&
             sample.fullCharge && sample.rawCc == 0 &&
             previous.rawCc != 0 && (stepCc < -1 || stepCc > 0);
+        const bool fullAtReset = ccReset && chargedFull(sample) && chargingSince &&
+            lastCharging - chargingSince >= 10000 && sample.ms - lastCharging <= MaxGapMs;
         if (ccReset)
             invalidate(); // full-charge zeroing, not discharge wrap
         const bool jump = consecutive && usable(previous) && usable(sample) &&
             magnitude(stepCc) > maxCounterStep(previous,sample);
         if (jump) invalidate();
         trackEstimate(sample, consecutive && !newProfile && !ccReset && !jump, stepCc);
+        if (fullAtReset) setEstimate(sample);
 
         const auto discharging = [](const Sample& s) {
             return s.eligible && s.counterValid &&

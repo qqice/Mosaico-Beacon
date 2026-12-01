@@ -56,5 +56,5 @@ AGY 主动刷新分支在 macmini：默认 Python 3.15.2 与 CLT Python 3.9.6 �
 - USB CDC：`python3 tools/mosaico_ota_update.py --port COM12`；maintenance 加 `--maintenance-sha <SHA256> --expected-version <版本>`；`--log <新文件>` 可选且独占写入。UART 不给板供电。
 - 旧 GSJ2/GSJ3/GCT1/GCC1 只读识别；`debug gauge-legacy-recovery restore CONFIRM` 仅 CDC 单次恢复可信旧记录。GCC1 必须与 GCT1 配对，损坏或未知时保持阻断。
 - Wave 1–3 构建和测试证据在 `.artifacts/mosaico/wave{1,2,3}/`；Wave 3 保留 App Server 桥接、S31 overlays 与台架。
-- SOC 与冷重配：指定及补充对齐的 35 项全过；ESP-IDF 6.1.1 完整构建 S31 dual-v2。仅子分支提交，未合入、推送、发 OTA、刷机或上板。
-- 白名单外的旧 `test_mosaico_boot_reload.py` 仍依赖旧签名抽取（本轮 7 项失败/错误，基线 3 项）；生产门控、复封与一次尝试由已对齐及新增测试覆盖。
+- R91 `0.13.97-r91-gauge-trust`：有充电见证的满充（含 RawCC 清零）允许先显示估算；连续两窗同步后显示原生百分比；低压警示一律显示电压。Mac OTA 与 COM12 验收分别记录，未将软件发布当实机验收。
+- `test_mosaico_boot_reload.py` 的 4 项旧签名断言已对齐；3 项已知基线夹具问题保留。其余绑定测试验证生产门控、复封与一次尝试。

@@ -24,7 +24,7 @@ static_cast<uint8_t>(GaugeBootReloadStatus::Applied));''')
   # Admission/refusal and final-outcome capture keep their existing locations.
   boot=self.boot_source()
   self.assertNotIn('near_boot_finish(',boot)
-  self.assertEqual(boot.count('gauge_official_apply_locked(capacity,details,sizeof(details),capacity==130)'),1)
+  self.assertEqual(boot.count('gauge_official_apply_locked(capacity,details,sizeof(details),capacity==130,boot_cold_write_allowed)'),1)
   self.assertEqual(boot.count('gauge_diagnostic_locked(gauge_boot_before'),1)
   self.assertEqual(boot.count('gauge_engine_locked(gauge_engine_before'),1)
   self.assertLess(boot.index('gauge_diagnostic_locked(gauge_boot_before'),boot.index('struct DiagnosticFinish'))
@@ -35,7 +35,7 @@ static_cast<uint8_t>(GaugeBootReloadStatus::Applied));''')
   return source.split('Hal::GaugeBootReloadStatus Hal::gaugeBootReload(',1)[1].split('Hal::MosaicoClockDiagnostics',1)[0]
  def helper_source(self):
   source=(ROOT/'main/hal/mosaico/hal_mosaico.cpp').read_text(encoding='utf8')
-  return source.split('bool gauge_official_apply_locked(',1)[1].split('struct CapacityTestState',1)[0]
+  return source.split('OfficialApply gauge_official_apply_locked(',1)[1].split('struct CapacityTestState',1)[0]
  def test_factory_sec2_policy_compiled(self):
   compiler=shutil.which('g++') or shutil.which('clang++')
   if not compiler:
@@ -76,9 +76,9 @@ static_assert(cases(), "factory SEC2 guards");
    self.assertEqual(result.returncode,0,result.stdout+result.stderr)
  def test_actual_flow_latch_official_apply_cleanup_order(self):
   source=self.boot_source()
-  self.assertLess(source.index('gauge_boot_info.attempted = true'),source.index('gauge_official_apply_locked(capacity,details,sizeof(details),capacity==130)'))
+  self.assertLess(source.index('gauge_boot_info.attempted = true'),source.index('gauge_official_apply_locked(capacity,details,sizeof(details),capacity==130,boot_cold_write_allowed)'))
   helper=self.helper_source()
-  tokens=['mosaico_official_gauge_apply(gauge, capacity)', 'const bool verified =','if (verified)', 'bool cleanup = observed;']
+  tokens=['mosaico_official_gauge_apply(gauge, capacity, gate)', 'const bool verified =','if (verified)', 'bool cleanup = observed;']
   offsets=[helper.index(token) for token in tokens]
   self.assertEqual(offsets,sorted(offsets))
   for retired in ['gauge_load_normal_target(', 'gaugeAccess(', 'gaugeSetNominalCapacity(', 'near_boot_apply(', 'near_boot_finish(']:
@@ -93,7 +93,7 @@ static_assert(cases(), "factory SEC2 guards");
   self.assertIn('if(!lease.held)',admission)
   self.assertNotIn('mosaico_official_gauge_apply(',admission)
   self.assertIn('gauge_diagnostic_locked(gauge_boot_before',admission)
-  self.assertLess(source.index('if (!gauge || !selftest())'),source.index('gauge_official_apply_locked(capacity,details,sizeof(details),capacity==130)'))
+  self.assertLess(source.index('if (!gauge || !selftest())'),source.index('gauge_official_apply_locked(capacity,details,sizeof(details),capacity==130,boot_cold_write_allowed)'))
   model=(ROOT/'main/hal/mosaico/mosaico_gauge_model.h').read_text(encoding='utf8')
   exit_policy=model.split('bool configExitAccepted(',1)[1].split('inline bool capacityPolicy',1)[0]
   self.assertIn('security == 1 || security == 3',exit_policy)
