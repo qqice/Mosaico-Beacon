@@ -21,6 +21,7 @@ ESP-Mosaico（ESP32-S31）硬件监看 Codex、Antigravity 额度、历史和会
 - 4 台自建 DERP 均已升级至 `derper v1.104.7`，并通过 `tailscale debug derp` 验收：`900 Tencent-GZ-Rich`（低延迟主力，约 9–13 ms）、`901 Ali-SZ`、`902 Ali-HK`（`aliyun.hk.qqice.de`，Let’s Encrypt 自动续签）、`903 Tencent-KR`（`tencent.kr.qqice.de`，systemd + Let’s Encrypt 自动续签）。
 - 先前临时子 worktree 已清理；正在准备首批独立 MicroLink 上游 PR（A01/A02/A03），本轮仅推送 fork 分支与编写草案。
 - 保留 Windows 迁移基线 `b4f9fd9`（`backup/pre-orca-migration`）；主机设置支持 `lock_view_follow`、`smart_keepalive`。
+- `agy-quota-heartbeat` 分支：AGY 合法不变样本每 60 秒续活 `observed_epoch`，数值变更立即写；采集端健康侧车记录回调、解析、变更和结果，不含原文。SSH v1 快照和固件 v2/v3 字段保持兼容；未部署。
 
 ## 4. 最小验证命令
 在仓库根目录使用有 `pyserial` 的 Python（可用 ESP-IDF venv）；macOS 用 `python3`，Windows 在已激活的 venv 中用 `python` 替代：
@@ -32,12 +33,13 @@ python3 -m unittest discover -s tools -p test_mosaico_settings_console.py
 编译器按 `CXX`（可执行文件名或路径）、`PATH` 中的 `riscv32-esp-elf-g++`、`IDF_TOOLS_PATH` 下的工具目录、`~/.espressif/tools`、Windows 的 `C:\Espressif\tools` 顺序查找。
 macmini：ESP-IDF Python 3.13.5、自动发现的 RISC-V GCC 15.2.0，三组 2/6/8 项全通过；Windows 历史记录为改动前额度界面 2 项通过，本轮未在 Windows 重跑。
 这些检查不等同于完整固件构建或上板验收。
+AGY 心跳分支在 macmini 实测：AGY 17、quota service 13、provider view 2 项均通过；Command Line Tools Python 另跑 AGY 17 项通过。
 
 ## 5. 已知坑点与当前阻塞项
 - `.worktreeinclude` 无复制条目；上述最小验证只需本机 Python/pyserial 和可发现的 C++17 工具链。
 - 完整构建用 ESP-IDF 6.1.1；每个 Worktree 用 `fetch_repos.py` 按 `repos.json` 重建忽略的 `components/` 依赖，IDF 生成 `managed_components/`、`sdkconfig` 和构建输出。
 - Mac 生产配置、AGY 快照、钥匙串与 OTA 签名材料不复制；独立联调按 `docs/macos-service.md`、`docs/antigravity-quota.md` 另行配置。
-- AGY 现用 Mac Orca CLI 的状态栏；Chat/ACP 未验证可上报额度，无新快照时会老化，不能把它当主动轮询。
+- AGY 现用 Mac Orca CLI 的状态栏；Chat/ACP 未验证可上报额度，无合法确认时会老化，不能把它当主动轮询。此分支不改生产部署。
 - MicroLink 迁移验证：75 项中 72 通过，3 项旧基线夹具失败已对照复现（DERP event trace 两项、Tailnet startup budget 一项）；不修改它们。
 
 ## 6. S31 OTA 构建与恢复

@@ -1,11 +1,15 @@
 """Offline AGY source, relay boundary, and /v3 compatibility tests."""
 import argparse
 import datetime as dt
+import http.client
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -24,19 +28,29 @@ def iso(when):
     return dt.datetime.fromtimestamp(when, dt.timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def fixture(fraction=0.90801615, *, remaining=None):
-    return {"observed_epoch": NOW,
+def fixture(fraction=0.90801615, *, remaining=None, at=NOW):
+    return {"observed_epoch": at,
             "session_id": "sensitive-must-not-transfer",
-            "quota": {"gemini-5h": {"remaining_fraction": fraction, "reset_time": iso(NOW+695),
+            "quota": {"gemini-5h": {"remaining_fraction": fraction, "reset_time": iso(at+695),
                                     "reset_in_seconds": 695 if remaining is None else remaining},
-                      "gemini-weekly": {"remaining_fraction": 0, "reset_time": iso(NOW+569495)},
+                      "gemini-weekly": {"remaining_fraction": 0, "reset_time": iso(at+569495)},
                       "3p-5h": {"remaining_fraction": 1, "reset_time": iso(0)},
-                      "3p-weekly": {"remaining_amount": 5000, "reset_time": iso(NOW+500)},
-                      "unknown-model": {"remaining_fraction": 1, "reset_time": iso(NOW+500)}}}
+                      "3p-weekly": {"remaining_amount": 5000, "reset_time": iso(at+500)},
+                      "unknown-model": {"remaining_fraction": 1, "reset_time": iso(at+500)}}}
 
 
 def encode(obj):
     return json.dumps(obj).encode("ascii")
+
+
+def cli(source, mode, raw=b"", *options):
+    return subprocess.run([sys.executable, agy.__file__, "--source", str(source), *options, mode],
+                          input=raw, capture_output=True, timeout=10)
+
+
+def file_identity(path):
+    info = path.stat()
+    return info.st_ino, info.st_mtime_ns, path.read_bytes()
 
 
 class AgySnapshotTests(unittest.TestCase):
@@ -50,7 +64,7 @@ class AgySnapshotTests(unittest.TestCase):
         self.assertEqual(agy.decode_snapshot(encoded, NOW), snap)
 
     def test_unusable_fraction_epoch_and_disabled(self):
-        for value in (True, -1, 2, "0.8", None, float("nan")):
+        for value in (True, -1, 2, "0.8", None):
             self.assertIsNone(agy.normalize_event(encode({"quota": {"gemini-5h": {
                 "remaining_fraction": value, "reset_time": iso(NOW+200)}}}), NOW))
         for date in (iso(0), "", "2026-11-30T08:00:00", iso(NOW+7*86400)):
@@ -129,10 +143,111 @@ class AgySnapshotTests(unittest.TestCase):
                     self.assertEqual(send.call_args.kwargs["input"], first.encode())
                     self.assertEqual(send.call_args.kwargs["timeout"], 12)
                 self.assertFalse(agy.schedule_relay(args, NOW+600))
-                next_snap = agy.normalize_event(encode(fixture(0.8)), NOW+601)
-                agy.save_snapshot(args.source, next_snap, NOW+601)
+                next_snap = agy.normalize_event(encode(fixture(remaining=42)), NOW+601)
+                self.assertFalse(agy.save_snapshot(args.source, next_snap, NOW+601))
                 self.assertTrue(agy.schedule_relay(args, NOW+601))
+                self.assertFalse(agy.schedule_relay(args, NOW+602))
                 self.assertEqual(launch.call_count, 3)
+
+
+class CaptureHealthTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.source = Path(folder.name) / "agy.json"
+        self.health = self.source.with_suffix(".json.health.json")
+
+    def capture(self, raw, when):
+        agy.capture(argparse.Namespace(source=self.source, host=None), io.BytesIO(raw), when)
+
+    def test_first_change_and_unchanged_heartbeat_use_separate_timestamps(self):
+        self.capture(encode(fixture()), NOW)
+        snapshot_id, health_id = file_identity(self.source), file_identity(self.health)
+        self.assertEqual(json.loads(health_id[2]), {"last_callback_epoch": NOW,
+                         "last_valid_epoch": NOW, "last_changed_epoch": NOW, "last_result": "changed"})
+        self.assertEqual(set(json.loads(snapshot_id[2])), {"version", "observed_epoch", "windows"})
+
+        same = encode(fixture(0.90801, remaining=123))
+        self.capture(same, NOW+agy.HEARTBEAT_INTERVAL-1)
+        self.assertEqual(file_identity(self.source), snapshot_id)
+        self.assertEqual(file_identity(self.health), health_id)
+
+        heartbeat = NOW+agy.HEARTBEAT_INTERVAL
+        self.capture(same, heartbeat)
+        before, after = json.loads(snapshot_id[2]), json.loads(self.source.read_bytes())
+        self.assertEqual(after, dict(before, observed_epoch=heartbeat))
+        self.assertEqual(json.loads(self.health.read_bytes()), {"last_callback_epoch": heartbeat,
+                         "last_valid_epoch": heartbeat, "last_changed_epoch": NOW, "last_result": "unchanged"})
+
+        # Real changes are not delayed by the heartbeat throttle.
+        self.capture(encode(fixture(0.8)), heartbeat+1)
+        self.assertEqual(agy.read_snapshot(self.source, heartbeat+1).windows[0].remaining_bp, 8000)
+        self.assertEqual(json.loads(self.health.read_bytes()), {"last_callback_epoch": heartbeat+1,
+                         "last_valid_epoch": heartbeat+1, "last_changed_epoch": heartbeat+1, "last_result": "changed"})
+
+    def test_no_valid_windows_do_not_refresh_or_clear_old_sample(self):
+        self.capture(encode(fixture()), NOW)
+        original = file_identity(self.source)
+        events = ({}, {"quota": {"gemini-5h": {"reset_in_seconds": 100}}},
+                  {"quota": {"gemini-5h": {"remaining_amount": 5000, "reset_time": iso(NOW+100)}}})
+        for i, event in enumerate(events, 1):
+            when = NOW + i * agy.HEARTBEAT_INTERVAL
+            self.capture(encode(event), when)
+            self.assertEqual(file_identity(self.source), original)
+            self.assertEqual(json.loads(self.health.read_bytes()), {"last_callback_epoch": when,
+                             "last_valid_epoch": NOW, "last_changed_epoch": NOW, "last_result": "no_quota"})
+
+    def test_invalid_json_and_duplicate_keys_quietly_preserve_old_snapshot(self):
+        self.capture(encode(fixture()), NOW)
+        original = file_identity(self.source)
+        invalid = (b'{"secret-fixture":', b'{"quota":{},"quota":{}}', b'{"secret":Infinity}')
+        for i, raw in enumerate(invalid, 1):
+            with self.subTest(case=i):
+                when = NOW + i * agy.HEARTBEAT_INTERVAL
+                self.capture(raw, when)
+                self.assertEqual(file_identity(self.source), original)
+                self.assertEqual(json.loads(self.health.read_bytes()), {"last_callback_epoch": when,
+                                 "last_valid_epoch": NOW, "last_changed_epoch": NOW,
+                                 "last_result": "invalid_payload"})
+        outcome = cli(self.source, "capture", invalid[0])
+        self.assertEqual((outcome.returncode, outcome.stdout, outcome.stderr), (0, b"", b""))
+        self.assertEqual(file_identity(self.source), original)
+
+    def test_write_lock_contention_does_not_confirm_or_replace_old_snapshot(self):
+        now = int(time.time())
+        self.capture(encode(fixture(at=now-100)), now-100)
+        original = file_identity(self.source)
+        with agy.file_lock(self.source.with_suffix(".json.lock")):
+            outcome = cli(self.source, "capture", encode(fixture(0.8, at=now)))
+        self.assertEqual((outcome.returncode, outcome.stdout, outcome.stderr), (0, b"", b""))
+        self.assertEqual(file_identity(self.source), original)
+        health = json.loads(self.health.read_bytes())
+        self.assertEqual(health["last_result"], "write_error")
+        self.assertEqual(health["last_valid_epoch"], health["last_callback_epoch"])
+        self.assertEqual(health["last_changed_epoch"], now-100)
+
+    def test_health_io_failure_does_not_affect_capture_or_reading(self):
+        self.health.mkdir()
+        now = int(time.time())
+        outcome = cli(self.source, "capture", encode(fixture(at=now)))
+        self.assertEqual((outcome.returncode, outcome.stdout), (0, b""))
+        self.assertEqual(outcome.stderr.strip(), b"AGY could not write callback health")
+        body, available = agy.AgyQuotaStore(self.source).status(now)
+        self.assertTrue(available)
+        self.assertEqual(body["state"], "observed")
+
+    def test_publish_failure_is_diagnostic_not_a_confirmation(self):
+        now = int(time.time())
+        self.capture(encode(fixture(at=now)), now)
+        original = file_identity(self.source)
+        # A missing executable gives a real relay failure with no network traffic.
+        outcome = cli(self.source, "publish", b"", "--host", "fixture-host",
+                      "--remote-tool", "/agy.py", "--remote-snapshot", "/agy.json",
+                      "--ssh", str(self.source.parent / "absent-ssh"))
+        self.assertEqual((outcome.returncode, outcome.stdout, outcome.stderr), (1, b"", b""))
+        self.assertEqual(file_identity(self.source), original)
+        self.assertEqual(json.loads(self.health.read_bytes()), {"last_callback_epoch": now,
+                         "last_valid_epoch": now, "last_changed_epoch": now, "last_result": "relay_error"})
 
 
 class Version3Tests(unittest.TestCase):
@@ -198,6 +313,63 @@ class Version3Tests(unittest.TestCase):
             self.assertEqual(code, 200)
             self.assertTrue(body["available"])
             self.assertEqual(body["agy"]["state"], "not_seen")
+
+    def test_legacy_ingest_heartbeat_is_fresh_for_v3_and_leaves_v2_unchanged(self):
+        with tempfile.TemporaryDirectory() as folder:
+            remote = Path(folder) / "ingest.json"
+            local = Path(folder) / "capture.json"
+            now = int(time.time())
+            old = now - agy.STALE_AFTER_SECONDS - 10
+            raw = encode(fixture(at=old))
+            agy.capture(argparse.Namespace(source=local, host=None), io.BytesIO(raw), old)
+            # Same v1 bytes as an old sender; receiver does not need health metadata.
+            legacy = json.loads(local.read_bytes())
+            self.assertEqual(set(legacy), {"version", "observed_epoch", "windows"})
+            self.assertEqual(legacy["version"], 1)
+            self.assertEqual(cli(remote, "ingest", local.read_bytes()).returncode, 0)
+            handler = service.make_handler(service.SnapshotStore(), TOKEN, agy=agy.AgyQuotaStore(remote))
+
+            def get(path):
+                with service.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+                    server.timeout = 3
+                    thread = threading.Thread(target=server.handle_request)
+                    thread.start()
+                    conn = http.client.HTTPConnection(*server.server_address, timeout=3)
+                    try:
+                        conn.request("GET", path, headers={"Authorization": "Bearer " + TOKEN})
+                        response = conn.getresponse()
+                        return response.status, json.load(response)
+                    finally:
+                        conn.close()
+                        thread.join()
+
+            code, before = get("/v3/status")
+            self.assertEqual((code, before["agy"]["state"]), (200, "stale"))
+            self.assertEqual(before["agy"]["observed_epoch"], old)
+            _, v2_before = get("/v2/status")
+
+            # A leading sender clock still projects an epoch old firmware accepts.
+            confirmed = now + agy.HEARTBEAT_INTERVAL
+            agy.capture(argparse.Namespace(source=local, host=None), io.BytesIO(raw), confirmed)
+            self.assertEqual(cli(remote, "ingest", local.read_bytes()).returncode, 0)
+            self.assertEqual(json.loads(remote.read_bytes()), dict(legacy, observed_epoch=confirmed))
+            code, after = get("/v3/status")
+            self.assertEqual((code, after["agy"]["state"]), (200, "observed"))
+            self.assertEqual(set(after["agy"]), {"state", "observed_epoch", "upstream_epoch", "groups"})
+            self.assertGreater(after["agy"]["observed_epoch"], old)
+            self.assertLessEqual(after["agy"]["observed_epoch"], after["server_epoch"])
+            self.assertEqual(after["agy"]["groups"], before["agy"]["groups"])
+            code, v2_after = get("/v2/status")
+            self.assertEqual(code, 503)
+            self.assertEqual(v2_after, v2_before)
+
+            unchanged = file_identity(remote)
+            too_soon = dict(legacy, observed_epoch=confirmed+1)
+            self.assertEqual(cli(remote, "ingest", encode(too_soon)).returncode, 0)
+            self.assertEqual(cli(remote, "ingest", encode(legacy)).returncode, 0)
+            unknown = {key: agy.UNKNOWN.wire() for key in legacy["windows"]}
+            self.assertEqual(cli(remote, "ingest", encode(dict(too_soon, windows=unknown))).returncode, 1)
+            self.assertEqual(file_identity(remote), unchanged)
 
 
 if __name__ == "__main__":

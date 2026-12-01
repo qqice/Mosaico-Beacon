@@ -30,6 +30,7 @@ MAX_EVENT = 128 * 1024
 MAX_SNAPSHOT = 2048
 MAX_CLOCK_SKEW = 300
 STALE_AFTER_SECONDS = 900
+HEARTBEAT_INTERVAL = 60
 RELAY_COOLDOWN = 30
 UINT32_MAX = 0xFFFFFFFF
 SYSTEM_SSH = (str(Path(os.environ.get("SystemRoot", "C:/Windows")) / "System32/OpenSSH/ssh.exe")
@@ -81,10 +82,14 @@ def _unique_keys(pairs):
     return value
 
 
+def _reject_constant(_):
+    raise ValueError("non-JSON numeric constant")
+
+
 def _decode(raw: bytes, limit: int) -> dict[str, Any]:
     if not raw or len(raw) > limit:
         raise ValueError("invalid payload size")
-    obj = json.loads(raw, object_pairs_hook=_unique_keys)
+    obj = json.loads(raw, object_pairs_hook=_unique_keys, parse_constant=_reject_constant)
     if not isinstance(obj, dict):
         raise ValueError("expected JSON object")
     return obj
@@ -151,6 +156,8 @@ def decode_snapshot(raw: bytes, now: int) -> Snapshot:
         elif name not in ("disabled", "unknown") or bp is not None or reset is not None:
             raise ValueError("invalid unavailable snapshot window")
         result.append(Window(name, bp, reset))
+    if all(window == UNKNOWN for window in result):
+        raise ValueError("snapshot has no valid quota windows")
     return Snapshot(captured, tuple(result))
 
 
@@ -179,9 +186,11 @@ def quota_status(snapshot: Snapshot | None, now: int) -> tuple[dict[str, Any], b
         shown = window.wire(now)
         groups[group][period] = shown
         known |= shown["state"] == "known"
-    state = ("not_seen" if snapshot is None else
-             "stale" if now - snapshot.observed_epoch > STALE_AFTER_SECONDS else "observed")
-    return ({"state": state, "observed_epoch": snapshot.observed_epoch if snapshot else None,
+    # Existing firmware also ages this field locally and rejects future epochs.
+    confirmed = min(snapshot.observed_epoch, now) if snapshot else None
+    state = ("not_seen" if confirmed is None else
+             "stale" if now - confirmed > STALE_AFTER_SECONDS else "observed")
+    return ({"state": state, "observed_epoch": confirmed,
              "upstream_epoch": None,
              "groups": [{"id": key, "windows": value} for key, value in groups.items()]}, known)
 
@@ -235,12 +244,18 @@ def _atomic_write(path: Path, raw: bytes) -> None:
 
 
 def save_snapshot(path: Path, snapshot: Snapshot, now: int) -> bool:
+    """Advance confirmation when due; return whether the four values changed."""
     with file_lock(path.with_name(path.name + ".lock")):
-        old = read_snapshot(path, now)
-        if old and (old.observed_epoch >= snapshot.observed_epoch or old.windows == snapshot.windows):
+        try:
+            old = decode_snapshot(_read(path), now)
+        except (FileNotFoundError, ValueError, OverflowError, RecursionError):
+            old = None
+        if old and snapshot.observed_epoch <= old.observed_epoch:
             return False
-        _atomic_write(path, snapshot.encode())
-    return True
+        changed = old is None or old.windows != snapshot.windows
+        if changed or snapshot.observed_epoch - old.observed_epoch >= HEARTBEAT_INTERVAL:
+            _atomic_write(path, snapshot.encode())
+    return changed
 
 
 def relay_args(args: argparse.Namespace) -> list[str]:
@@ -259,11 +274,44 @@ def _relay_tag(cmd: list[str], snapshot: Snapshot) -> str:
     return hashlib.sha256(json.dumps(cmd[-2:], ensure_ascii=True).encode("ascii") + b"\n" + snapshot.encode()).hexdigest()
 
 
-def _relay_marker(path: Path) -> dict[str, Any]:
+def _read_marker(path: Path) -> dict[str, Any]:
     try:
         return _decode(_read(path), MAX_SNAPSHOT)
     except (OSError, ValueError, OverflowError, RecursionError):
         return {}
+
+
+def _record_health(path: Path, result: str, *, callback: int | None = None,
+                   valid: bool = False, changed: bool = False) -> None:
+    health = path.with_name(path.name + ".health.json")
+    try:
+        with file_lock(path.with_name(path.name + ".health.lock")):
+            old = _read_marker(health)
+            fields = ("last_callback_epoch", "last_valid_epoch", "last_changed_epoch")
+            last_call, last_valid, last_changed = (
+                old[key] if epoch(old.get(key)) else 0 for key in fields)
+            previous = old.get("last_result")
+            new_error = result in ("invalid_payload", "write_error", "relay_error") and result != previous
+            if not (new_error or changed or (callback is not None and (
+                    not last_call or callback - last_call >= HEARTBEAT_INTERVAL or
+                    (valid and callback - last_valid >= HEARTBEAT_INTERVAL)))):
+                return
+            # A detached publish failure is diagnostic only, not a hook or sample.
+            if callback is not None:
+                if callback < last_call and previous in (
+                        "changed", "unchanged", "no_quota", "invalid_payload", "write_error", "relay_error"):
+                    result = previous
+                last_call = max(last_call, callback)
+                if valid:
+                    last_valid = max(last_valid, callback)
+                if changed:
+                    last_changed = max(last_changed, callback)
+            doc = dict(zip(fields, (last_call or None, last_valid or None, last_changed or None)))
+            doc["last_result"] = result
+            _atomic_write(health, json.dumps(doc, separators=(",", ":")).encode("ascii"))
+    except OSError:
+        # The diagnostic sink may itself be unavailable. Do not print paths or payloads.
+        print("AGY could not write callback health", file=sys.stderr)
 
 
 def publish(args: argparse.Namespace) -> bool:
@@ -284,7 +332,8 @@ def publish(args: argparse.Namespace) -> bool:
                     if read_snapshot(args.source, now) == snapshot:
                         return True
             except (OSError, subprocess.TimeoutExpired):
-                pass
+                if retry != 0:
+                    return False
             if retry == 0:
                 time.sleep(2)
     return False
@@ -308,16 +357,40 @@ def schedule_relay(args: argparse.Namespace, now: int) -> bool:
         if snapshot is None:
             return False
         tag = _relay_tag(cmd, snapshot)
-        if _relay_marker(args.source.with_name(args.source.name + ".acked.json")).get("tag") == tag:
+        if _read_marker(args.source.with_name(args.source.name + ".acked.json")).get("tag") == tag:
             return False
         attempted = args.source.with_name(args.source.name + ".attempted.json")
-        last = _relay_marker(attempted)
+        last = _read_marker(attempted)
         seconds = last.get("epoch")
         if last.get("tag") == tag and type(seconds) is int and 0 <= now - seconds < RELAY_COOLDOWN:
             return False
         _atomic_write(attempted, json.dumps({"tag": tag, "epoch": now}).encode("ascii"))
         _start_relay(args)
         return True
+
+
+def capture(args: argparse.Namespace, stream: BinaryIO, now: int) -> None:
+    try:
+        snapshot = normalize_event(bounded_stdin(stream, MAX_EVENT), now)
+    except (OSError, ValueError, OverflowError, RecursionError):
+        _record_health(args.source, "invalid_payload", callback=now)
+        return
+    if snapshot is None:
+        _record_health(args.source, "no_quota", callback=now)
+        return
+    changed = False
+    try:
+        changed = save_snapshot(args.source, snapshot, now)
+    except OSError:
+        result = "write_error"
+    else:
+        result = "changed" if changed else "unchanged"
+        if args.host:
+            try:
+                schedule_relay(args, now)
+            except (OSError, ValueError):
+                result = "relay_error"
+    _record_health(args.source, result, callback=now, valid=True, changed=changed)
 
 
 def main() -> int:
@@ -331,21 +404,26 @@ def main() -> int:
     parser.add_argument("mode", choices=("capture", "import-event", "ingest", "publish"))
     args = parser.parse_args()
     now = int(time.time())
+    if args.mode == "capture":
+        capture(args, sys.stdin.buffer, now)
+        return 0  # An unavailable collector must not disable AGY's status line.
+    if args.mode == "publish":
+        try:
+            published = publish(args)
+        except (OSError, ValueError):
+            published = False
+        if not published:
+            _record_health(args.source, "relay_error")
+        return 0 if published else 1
     try:
-        if args.mode == "publish":
-            return 0 if publish(args) else 1
         if args.mode == "ingest":
             save_snapshot(args.source, decode_snapshot(bounded_stdin(sys.stdin.buffer, MAX_SNAPSHOT), now), now)
-            return 0
-        snapshot = normalize_event(bounded_stdin(sys.stdin.buffer, MAX_EVENT), now, replay=args.mode == "import-event")
-        if snapshot is not None:
-            save_snapshot(args.source, snapshot, now)
-            if args.host and args.mode == "capture":
-                schedule_relay(args, now)
+        else:
+            snapshot = normalize_event(bounded_stdin(sys.stdin.buffer, MAX_EVENT), now, replay=True)
+            if snapshot is not None:
+                save_snapshot(args.source, snapshot, now)
     except (OSError, ValueError, OverflowError, RecursionError):
-        # Never print event payload (it originally contains AGY session data).
-        # An unavailable optional capture must not disrupt AGY's status line.
-        return 0 if args.mode == "capture" else 1
+        return 1  # Never print source or relay payloads.
     return 0
 
 
