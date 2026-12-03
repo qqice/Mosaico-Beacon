@@ -33,6 +33,7 @@ struct Sample {
     uint8_t soc;
     bool readable, eligible, counterValid, fullCharge;
     uint16_t fullMah;
+    bool lowEndpoint = false; // Valid EDV2 + FD + TDA + BATTPRES observation.
 };
 
 // Presentation only: same-session voltage/coulomb evidence, no power admission.
@@ -96,7 +97,11 @@ public:
                 if (stepCc > 0) ++ccSteps;
                 if (stepRm > 0) ++rmSteps;
                 const int rm = int(anchorRm) - sample.remainingMah;
-                if (cc >= 5 && intervals >= 2) {
+                // Earlier recovery needs tighter agreement, real edges, and
+                // elapsed evidence. Never shorten the five-count stall check.
+                const bool tight = state != Trust::Trusted && cc >= 4 && ccSteps >= 2 &&
+                    rmSteps >= 2 && sample.ms - anchorMs >= 60000 && magnitude(rm - cc) <= 1;
+                if ((cc >= 5 || tight) && intervals >= 2) {
                     // Two native counts cover register quantization and
                     // non-atomic reads. A net plateau fails at +5 counts.
                     if (rm < cc - 2 || rm > cc + 2) {
@@ -131,6 +136,7 @@ public:
             if (warning && estimateFcc && estimatedPercent() > 20)
                 estimateFcc = 0; // Never revive a conflicting estimate on rebound.
         }
+        if (!ccReset && !jump) trackLowEndpoint(sample, consecutive && !newProfile, stepCc);
         previous = sample;
     }
 
@@ -142,6 +148,7 @@ public:
         matchingWindows = lowSamples = 0;
         warning = false;
         estimateFcc = 0;
+        low = {};
         chargingSince = lastCharging = steadyFullSince = 0;
     }
 
@@ -212,6 +219,86 @@ private:
         estimateFcc = s.fullMah;
         estimatedRm = s.remainingMah;
     }
+
+    struct LowCharge {
+        uint64_t endpointMs = 0, chargeMs = 0, twiceMaMs = 0;
+        uint16_t endpointRm = 0;
+        int counts = 0, initialCounts = 0;
+        unsigned edges = 0;
+        bool active = false, charging = false, mixed = false;
+    };
+
+    void seedLowEndpoint(const Sample& s, bool charging)
+    {
+        if (!s.lowEndpoint || s.soc > 2 || s.remainingMah > 1) return;
+        // These are display witnesses, not hardware/charge safety limits.
+        const bool loadedEmpty = s.soc == 0 && s.remainingMah == 0 && s.voltageMv <= 3550 &&
+            s.currentMa <= -20 && s.averageMa <= -20;
+        const bool pluggingIn = s.voltageMv >= 3600 && s.voltageMv <= 3750 &&
+            s.currentMa >= 10 && s.averageMa >= -30;
+        if (!loadedEmpty && !pluggingIn) return;
+        low.active = true;
+        low.endpointMs = s.ms;
+        low.endpointRm = s.remainingMah;
+        low.charging = charging;
+        low.chargeMs = s.ms;
+        low.mixed = pluggingIn && !charging;
+    }
+
+    void trackLowEndpoint(const Sample& s, bool consecutive, int delta)
+    {
+        if (!usable(s) || s.designMah != 65 || s.fullMah != 65 || s.fullCharge ||
+            state == Trust::Trusted || estimateFcc) {
+            low = {};
+            return;
+        }
+        if (!consecutive || !usable(previous) || previous.fullMah != s.fullMah) low = {};
+        const bool charging = s.currentMa >= 10 && s.averageMa >= 10;
+        if (!low.active) {
+            seedLowEndpoint(s, charging);
+            return;
+        }
+        if (!charging) {
+            // A single zero-progress sample across plug-in may have lagging
+            // average current. It is not an interval of proven charge.
+            if (!low.charging && !low.mixed && s.ms - low.endpointMs <= 65000 &&
+                s.currentMa >= 10 && s.averageMa >= -30 && delta == 0 &&
+                s.remainingMah == previous.remainingMah) {
+                low.mixed = true;
+                return;
+            }
+            low = {};
+            seedLowEndpoint(s, false);
+            return;
+        }
+        if ((!low.charging && s.ms - low.endpointMs > 150000) ||
+            delta > 0 || s.remainingMah < previous.remainingMah) {
+            low = {};
+            return;
+        }
+        low.counts -= delta;
+        if (delta < 0) ++low.edges;
+        if (magnitude(int(s.remainingMah) - low.endpointRm - low.counts) > 1) {
+            low = {};
+            return;
+        }
+        if (!low.charging) {
+            low.charging = true;
+            low.chargeMs = s.ms;
+            low.initialCounts = low.counts;
+        } else {
+            low.twiceMaMs += uint64_t(s.currentMa + previous.currentMa) * (s.ms - previous.ms);
+        }
+        if (low.counts < 4 || low.edges < 3 || s.ms - low.chargeMs < 120000 ||
+            s.voltageMv < 3750 || warning) return;
+        // Independent endpoint-current plausibility, not calibrated metrology.
+        const int integrated = int((low.twiceMaMs + 3600000) / 7200000);
+        if (magnitude(low.counts - low.initialCounts - integrated) <= 2) {
+            estimateFcc = s.fullMah;
+            estimatedRm = low.endpointRm + low.counts;
+        }
+        low = {};
+    }
     uint8_t estimatedPercent() const
     {
         const int clamped = estimatedRm < 0 ? 0 : estimatedRm > estimateFcc ? estimateFcc : estimatedRm;
@@ -221,6 +308,7 @@ private:
     void anchor(const Sample& sample)
     {
         anchorRm = sample.remainingMah;
+        anchorMs = sample.ms;
         cc = intervals = ccSteps = rmSteps = 0;
     }
     void restart(const Sample& sample)
@@ -234,11 +322,12 @@ private:
     uint16_t design = 0, anchorRm = 0;
     int cc = 0;
     unsigned intervals = 0, ccSteps = 0, rmSteps = 0, matchingWindows = 0;
-    uint64_t lowSince = 0;
+    uint64_t lowSince = 0, anchorMs = 0;
     uint64_t chargingSince = 0, lastCharging = 0, steadyFullSince = 0;
     int32_t estimatedRm = 0;
     uint16_t estimateFcc = 0;
     unsigned lowSamples = 0;
+    LowCharge low;
     bool warning = false;
 };
 

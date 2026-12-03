@@ -1965,7 +1965,8 @@ Hal::BatteryDisplay Hal::batteryDisplay(bool sample)
         gauge_trust.observe({uint64_t(battery_sample_us) / 1000, t.designMah, t.remainingMah,
             t.rawCoulombMah, t.voltageMv, t.currentMa, t.averageCurrentMa, t.reportedSoc,
             t.valid, t.nominalConfigured && !t.knownSafetyCalibrationMismatch && !cold_reload.needsPower(),
-            t.rawCoulombValid, bool(t.batteryStatus & 0x0200), t.fullMah}); // BatteryStatus.FC
+            t.rawCoulombValid, bool(t.batteryStatus & 0x0200), t.fullMah, // BatteryStatus.FC
+            bool((t.operationStatus & 0x0008) && (t.batteryStatus & 0x800c) == 0x800c)}); // EDV2 + FD/TDA/BATTPRES
     }
     auto level = gauge_trust.reading();
     level.voltageMv = voltage;

@@ -9,8 +9,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 RUN1 = Path.home() / "Workspace/Mosaico-Beacon/.artifacts/mosaico/battery-incident-20261201/syslog-run1/records.jsonl"
-# boot 474, phase 3, DC=FCC=65: all 63 discharging rows and the first two
-# plugged-in rows. JSONL SHA-256: 0f4df472e791b7cfd7233b631053fafbb615eb493e3a8a2a1b1ce9e14df8b23b.
+R93 = RUN1.parents[2] / "r93-battery-review-20261203/records.jsonl"
+# boot 474, phase 3, DC=FCC=65: all 63 discharging rows and 44 plug-in/charge rows. JSONL SHA-256: 0f4df472e791b7cfd7233b631053fafbb615eb493e3a8a2a1b1ce9e14df8b23b.
 # Source line, monotonic ms, mV, mA, average mA, RawCC, RM, SOC, OpStatus, BatteryStatus.
 ROWS = """\
 5999 75160 4067 -76 -85 65384 62 96 182 16425
@@ -78,31 +78,137 @@ ROWS = """\
 6609 2970290 3534 -84 -82 65451 0 0 174 49197
 6613 2980380 3687 70 -26 65451 0 0 174 49197
 6619 2990466 3719 70 22 65450 1 2 174 49197
+6623 3000560 3738 70 46 65450 1 2 174 49197
+6629 3010643 3753 70 58 65450 1 2 174 49197
+6633 3020727 3763 70 64 65450 1 2 174 49197
+6637 3030808 3770 70 67 65450 1 2 174 49197
+6641 3040910 3775 70 68 65449 2 4 166 49196
+6647 3050996 3777 70 69 65449 2 4 166 49196
+6653 3061087 3780 70 70 65449 2 4 166 49196
+6667 3071302 3782 70 70 65449 2 4 166 49196
+6675 3081382 3783 70 70 65449 2 4 166 49196
+6679 3091467 3784 70 70 65448 3 5 166 16428
+6683 3101567 3785 70 70 65448 3 5 166 16428
+6689 3111653 3785 70 70 65448 3 5 166 16428
+6693 3121747 3787 70 70 65448 3 5 166 16428
+6699 3131829 3788 70 70 65448 3 5 166 16428
+6703 3141911 3789 70 70 65448 3 5 166 16428
+6707 3151995 3790 70 70 65447 4 7 166 16428
+6711 3162118 3792 70 70 65447 4 7 166 16428
+6717 3172204 3793 70 70 65447 4 7 166 16428
+6721 3182289 3795 70 70 65447 4 7 166 16428
+6727 3192374 3796 69 70 65447 4 7 166 16428
+6731 3202458 3797 70 70 65446 5 8 166 16424
+6735 3212540 3800 69 70 65446 5 8 166 16424
+6739 3222635 3801 70 70 65446 5 8 166 16424
+6745 3232721 3803 70 70 65446 5 8 166 16424
+6749 3242814 3804 70 70 65446 5 8 166 16424
+6755 3252897 3807 70 70 65445 6 10 166 16424
+6759 3262979 3808 70 70 65445 6 10 166 16424
+6763 3273063 3810 69 70 65445 6 10 166 16424
+6767 3283158 3812 69 70 65445 6 10 166 16424
+6773 3293244 3814 69 70 65445 6 10 166 16424
+6777 3303339 3816 69 70 65444 7 11 166 16424
+6783 3313424 3818 70 70 65444 7 11 166 16424
+6787 3323508 3820 70 70 65444 7 11 166 16424
+6791 3333590 3822 70 70 65444 7 11 166 16424
+6795 3343685 3823 70 70 65444 7 11 166 16424
+6801 3353771 3825 70 70 65443 8 13 166 16424
+6807 3363861 3827 70 69 65443 8 13 166 16424
+6827 3374401 3829 70 69 65443 8 13 166 16424
+6831 3384482 3830 70 69 65443 8 13 166 16424
+6835 3394567 3832 69 69 65443 8 13 166 16424
+6839 3404685 3833 69 69 65442 9 14 166 16424
+6845 3414770 3835 69 69 65442 9 14 166 16424
+"""
+# All 45 boot-479 gauge and gauge_boot rows, in monotonic order. Same columns.
+# JSONL SHA-256: 38292e45d9f9495c653d796e6212ebcba35265a251d677d233344688f665a303.
+ROWS479 = """\
+6040 5660 4112 -129 -26 65372 65 100 166 16425
+6057 66481 4047 -110 -102 65374 63 97 166 16425
+6064 81399 4043 -112 -103 65374 63 97 166 16425
+6066 83542 4057 -79 -101 65374 63 97 166 16425
+6077 127093 4065 -73 -74 65375 62 96 166 16425
+6085 187571 4054 -74 -73 65377 60 93 166 16425
+6093 248088 4041 -74 -74 65378 59 91 166 16425
+6101 308589 4027 -74 -74 65379 58 90 166 16425
+6111 369087 4014 -74 -74 65380 57 88 166 16425
+6132 429682 3997 -75 -81 65382 55 85 166 16425
+6140 490211 3986 -75 -75 65383 54 84 166 16425
+6148 550702 3969 -75 -75 65384 53 82 166 16425
+6156 611238 4028 68 -60 65386 51 79 166 16425
+6164 671741 4103 68 66 65384 53 82 166 16424
+6187 732258 4122 68 68 65383 54 84 166 16424
+6195 792772 4136 68 68 65382 55 85 166 16424
+6203 853279 4142 64 65 65381 56 87 166 16424
+6211 913799 4147 59 60 65380 57 88 166 16424
+6219 974298 4154 55 56 65379 58 90 166 16424
+6240 1034516 4160 50 51 65378 59 91 166 16424
+6248 1095251 4166 45 46 65377 60 93 166 16424
+6256 1155771 4171 41 42 65377 60 93 166 16424
+6264 1216280 4176 38 39 65376 61 94 166 16424
+6272 1276760 4181 34 35 65375 62 96 166 16424
+6293 1336809 4184 31 32 65375 62 96 166 16424
+6301 1397317 4188 28 29 65374 63 97 166 16424
+6309 1457851 4191 25 26 65374 63 97 166 16424
+6317 1518367 4194 23 23 65374 63 97 166 16424
+6325 1578879 4198 21 21 65373 64 99 166 16424
+6348 1639856 4200 18 19 65373 64 99 166 16424
+6356 1700400 4203 17 17 65373 64 99 166 16424
+6364 1760910 4204 15 15 65372 65 100 166 16424
+6372 1821439 4206 14 14 65372 65 100 166 16424
+6381 1881922 4208 12 12 65372 65 100 166 16424
+6401 1942052 4210 11 11 65372 65 100 166 16424
+6409 2002561 4211 10 10 65371 65 100 166 20520
+6417 2063057 4212 9 10 65371 65 100 166 20520
+6426 2123544 4204 0 0 65371 65 100 166 20520
+6437 2184038 4204 0 0 65371 65 100 166 20520
+6457 2245033 4203 0 0 65371 65 100 166 20520
+6465 2305546 4203 0 0 65371 65 100 166 20520
+6473 2366050 4203 0 0 65371 65 100 166 20520
+6493 2426789 4107 -95 -96 65372 64 99 166 16425
+6520 2487627 4100 -79 -81 65374 62 96 166 16425
+6536 2548632 4170 42 -15 65375 61 94 166 16425
 """
 
 CPP = r"""
 #include "mosaico_gauge_trust.h"
 #include <cassert>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <string_view>
 using namespace mosaico_gauge_trust;
 
-void replay() {
-    Guard g;
+struct LoggedSample {
     Sample s{0,65,0,0,0,0,0,0,true,true,true,false,65};
-    unsigned row = 0, line, soc, op, battery;
-    while (std::cin >> line >> s.ms >> s.voltageMv >> s.currentMa >> s.averageMa
-                   >> s.rawCc >> s.remainingMah >> soc >> op >> battery) {
-        ++row;
+    unsigned line;
+    bool next() {
+        unsigned soc, op, battery;
+        if (!(std::cin >> line >> s.ms >> s.voltageMv >> s.currentMa >> s.averageMa
+                       >> s.rawCc >> s.remainingMah >> soc >> op >> battery)) return false;
         s.soc = uint8_t(soc);
         s.eligible = (op & 0x0427) == 0x0026;
         s.fullCharge = battery & 0x0200;
+        s.lowEndpoint = (op & 0x0008) && (battery & 0x800c) == 0x800c;
+        return true;
+    }
+};
+
+void replay() {
+    Guard g;
+    LoggedSample sample;
+    const auto& [s,line] = sample;
+    unsigned row = 0;
+    while (sample.next()) {
+        ++row;
         assert((row <= 63) == (s.currentMa < 0));
         if (row <= 45) assert(s.soc == 96 && s.remainingMah == 62);
         g.observe(s);
         const auto display = g.reading();
-        assert(display.source == Source::VoltageFallback && !display.percent && display.voltageMv == s.voltageMv);
+        assert(display.voltageMv == s.voltageMv);
+        if (line < 6707) assert(display.source == Source::VoltageFallback && !display.percent);
+        else assert(display.source == Source::SoftwareEstimated && display.percent);
         char text[24];
         display.format(text,sizeof(text),g.chargeSoon());
         if (row == 1) assert(std::strcmp(text,"4.06V") == 0);
@@ -112,8 +218,69 @@ void replay() {
         assert(g.chargeSoon() == (row >= 43 && row <= 63));
         if (row == 46) assert(line == 6529 && s.remainingMah == 4 && s.soc == 7);
         if (row == 63) assert(line == 6609 && s.soc == 0 && s.remainingMah == 0);
+        if (line == 6707) assert(std::strcmp(text,"~6%") == 0);
+        if (line == 6845) assert(std::strcmp(text,"~14%") == 0);
     }
-    assert(row == 65);
+    assert(row == 107);
+}
+
+void replay479() {
+    Guard g;
+    LoggedSample sample;
+    const auto& [s,line] = sample;
+    unsigned diagnostics = 0, periodic = 0, hardware = 0;
+    bool reload = false;
+    while (sample.next()) {
+        // HAL never observes phase 1/2 diagnostic snapshots as display inputs.
+        if (line == 6064 || line == 6066) {
+            ++diagnostics;
+            reload = line == 6066;
+            continue;
+        }
+        if (reload) {
+            assert(line == 6077);
+            g.invalidate();
+            reload = false;
+        }
+        ++periodic;
+        g.observe(s);
+        const auto display = g.reading();
+        if (line < 6140) {
+            assert(g.trust() == Trust::Unknown && display.source == Source::VoltageFallback);
+        } else {
+            ++hardware;
+            assert(g.trust() == Trust::Trusted && display.source == Source::Hardware);
+            assert(display.percent == s.soc);
+            if (line == 6140) assert(display.percent == 84);
+            if (line == 6272 || line == 6293) assert(display.percent == 96);
+        }
+    }
+    assert(diagnostics == 2 && periodic == 43 && hardware == 35 && sample.line == 6536);
+}
+
+void low_endpoint() {
+    unsigned first, percent, epochLine;
+    if (!(std::cin >> first >> percent >> epochLine)) std::abort();
+    Guard g;
+    LoggedSample sample;
+    unsigned count = 0, seen = 0;
+    while (sample.next()) {
+        ++count;
+        if (sample.line == epochLine) g.invalidate();
+        g.observe(sample.s);
+        assert(g.trust() != Trust::Trusted);
+        const auto display = g.reading();
+        if (!first || sample.line < first) {
+            assert(display.source == Source::VoltageFallback && !display.percent);
+        } else {
+            assert(display.source == Source::SoftwareEstimated && display.percent);
+            if (sample.line == first) {
+                ++seen;
+                assert(display.percent == percent);
+            }
+        }
+    }
+    assert(count && seen == (first != 0));
 }
 
 struct Walk {
@@ -139,6 +306,41 @@ struct Walk {
         assert(g.trust() == Trust::Trusted && g.reading().percent == s.soc);
     }
 };
+
+void tight_windows() {
+    Walk w;
+    w.step(0,0);
+    w.step(2,2,30000);
+    w.step(2,2,30000);
+    assert(w.g.trust() == Trust::Unknown);
+    w.step(2,2,29999);
+    w.step(2,2,30000);
+    assert(w.g.trust() == Trust::Unknown); // 59,999 ms is too short.
+    w.step(0,0,1);
+    assert(w.g.trust() == Trust::Trusted);
+
+    Walk skew;
+    skew.step(0,0);
+    skew.step(2,2,30000); skew.step(2,2,30000);
+    skew.step(2,1,30000); skew.step(2,1,30000);
+    assert(skew.g.trust() == Trust::Unknown); // 4/2 fails the tight window.
+    skew.step(1,1,30000);
+    assert(skew.g.trust() == Trust::Trusted); // Normal 5/3 is still allowed.
+
+    for (bool onlyCounterEdge : {false, true}) {
+        Walk edge;
+        edge.step(0,0);
+        edge.step(2,2,30000); edge.step(2,2,30000);
+        if (onlyCounterEdge) {
+            edge.step(0,1,30000); edge.step(4,3,90000);
+        } else {
+            edge.step(1,0,30000); edge.step(3,4,90000);
+        }
+        assert(edge.g.trust() == Trust::Unknown); // Need two edges from each register.
+        edge.step(1,1,5000);
+        assert(edge.g.trust() == Trust::Trusted);
+    }
+}
 
 void healthy() {
     Walk w;
@@ -455,6 +657,9 @@ int main(int argc, char** argv) {
     assert(argc == 2);
     const std::string_view which{argv[1]};
     if (which == "replay") replay();
+    else if (which == "replay479") replay479();
+    else if (which == "low_endpoint") low_endpoint();
+    else if (which == "tight") tight_windows();
     else if (which == "healthy") healthy();
     else if (which == "epoch") epoch();
     else if (which == "interruptions") interruptions();
@@ -624,6 +829,14 @@ class GaugeTrustTests(unittest.TestCase):
         result = subprocess.run([str(self.binary), case], input=data, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def logged_row(self, line, record):
+        g = record["gauge"]
+        self.assertEqual(g["valid_mask"] & 0x7ff, 0x7ff)
+        self.assertEqual((g["design_mah"], g["fcc_mah"]), (65, 65))
+        return (line, record["monotonic_ms"], *(g[key] for key in (
+            "voltage_mv", "current_ma", "average_current_ma", "raw_cc", "remaining_mah",
+            "soc", "operation", "battery")))
+
     def test_run1_boot474_replay(self):
         if RUN1.is_file():
             rows = []
@@ -634,14 +847,84 @@ class GaugeTrustTests(unittest.TestCase):
                 g = r["gauge"]
                 if g["phase"] != 3 or g["design_mah"] != 65 or g["fcc_mah"] != 65:
                     continue
-                if g["current_ma"] >= 0 and line not in (6613, 6619):
-                    continue
-                self.assertEqual(g["valid_mask"] & 0x6ff, 0x6ff)
-                rows.append(" ".join(map(str, (line, r["monotonic_ms"], *(g[key] for key in
-                    ("voltage_mv", "current_ma", "average_current_ma", "raw_cc", "remaining_mah",
-                     "soc", "operation", "battery"))))))
-            self.assertEqual("\n".join(rows), ROWS.strip())
+                rows.append(self.logged_row(line, r))
+            self.assertEqual(rows, [tuple(map(int, row.split())) for row in ROWS.splitlines()])
         self.run_case("replay", ROWS)
+
+    def test_boot479_native_through_charge_after_reload(self):
+        if R93.is_file():
+            rows, reloads = [], []
+            for line, record in enumerate(R93.read_text(encoding="utf-8").splitlines(), 1):
+                r = json.loads(record)
+                if r["page_boot"] != 479:
+                    continue
+                if "gauge" in r:
+                    rows.append(self.logged_row(line, r))
+                if r["type"] == "gauge_boot_outcome":
+                    reloads.append((line, r["args"][:2]))
+            self.assertEqual(reloads, [(6067, [2, 1])])
+            self.assertEqual(sorted(rows, key=lambda row: row[1]),
+                             [tuple(map(int, row.split())) for row in ROWS479.splitlines()])
+        self.run_case("replay479", ROWS479)
+
+    def replay_low(self, rows, first=0, percent=0, epoch_line=0):
+        self.run_case("low_endpoint", f"{first} {percent} {epoch_line}\n" + "\n".join(
+            " ".join(map(str, row)) for row in rows))
+
+    @staticmethod
+    def rows_since(first):
+        return [list(map(int, row.split())) for row in ROWS.splitlines()
+                if int(row.split()[0]) >= first]
+
+    def test_low_witness_on_first_charge_samples_at_both_cadences(self):
+        for start, first, locked_first, percent in (
+            (6609, 6707, 6707, 6), (6613, 6707, 6711, 6),
+            (6619, 6731, 6745, 8), (6623, 6731, 6749, 8),
+        ):
+            with self.subTest(start=start):
+                rows = self.rows_since(start)
+                self.replay_low(rows, first, percent)
+                locked = [rows[0]]
+                for row in rows[1:]:
+                    if row[1] - locked[-1][1] >= 60000:
+                        locked.append(row)
+                self.replay_low(locked, locked_first, percent)
+
+    def test_low_witness_never_bypasses_charge_evidence(self):
+        # Perturb one observed input at a time; it is still the real C++ Guard.
+        for fault in ("no_edv2", "no_fd", "no_tda", "no_present", "frozen_rm",
+                      "reverse_raw", "raw_jump", "bad_integral", "nonpositive_avg",
+                      "weak_avg", "ineligible", "late_start"):
+            with self.subTest(fault=fault):
+                rows = self.rows_since(6641 if fault == "late_start" else 6619)
+                for row in rows:
+                    if fault == "no_edv2": row[8] &= ~0x0008
+                    if fault == "no_fd": row[9] &= ~0x8000
+                    if fault == "no_tda": row[9] &= ~0x0004
+                    if fault == "no_present": row[9] &= ~0x0008
+                    if fault == "frozen_rm": row[6] = 1
+                    if fault == "reverse_raw": row[5] = 2 * 65450 - row[5]
+                    if fault == "raw_jump" and row[0] >= 6653: row[5] = (row[5] + 650) & 0xffff
+                    if fault == "bad_integral": row[3] = row[4] = 400
+                    if fault == "nonpositive_avg": row[4] = -1
+                    if fault == "weak_avg": row[4] = 9
+                    if fault == "ineligible": row[8] &= ~0x0002
+                self.replay_low(rows)
+
+    def test_low_witness_gap_and_epoch_boundaries(self):
+        for gap in (90000, 90001):
+            with self.subTest(gap=gap):
+                rows = self.rows_since(6619)
+                timestamps = {row[0]: row[1] for row in rows}
+                pad = gap - (timestamps[6653] - timestamps[6647])
+                for row in rows:
+                    if row[0] >= 6653:
+                        row[1] += pad
+                self.replay_low(rows, 6731 if gap == 90000 else 0, 8 if gap == 90000 else 0)
+        self.replay_low(self.rows_since(6619), epoch_line=6653)
+
+    def test_tight_windows_keep_two_windows_edges_and_original_tolerance(self):
+        self.run_case("tight")
 
     def test_healthy_steps_stall_recovery_and_true_zero(self):
         self.run_case("healthy")

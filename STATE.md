@@ -28,8 +28,8 @@ ESP-Mosaico（ESP32-S31）硬件监看 Codex、Antigravity 额度、历史和会
 - AGY 01:09:11 短暂登出提示后本地 OAuth 成功，旧 20 s 截止错记 `login`（21,294 ms）；R93 改为 30 s，截止走普通退避；明确 401/终态认证失败仍暂停 24 h。
 - SOC：保留 FC+充电见证路径；FC=0 时也允许 ≥10 s 连续有效满容（SOC 100、RM=FCC、≥4160 mV、瞬时/均值 −3..25 mA）建立 Tier 2 `~100%` 锚点。RawCC 跟踪，两窗一致恢复 Tier 1；低压警告退 Tier 3。BLE、原始诊断及保护门槛不变。
 - BQ 冷重配等 ≥10 秒外部供电证据（USB 枚举且非放电，或瞬时/均值均为正充电）；下一次既有无线电空闲检查再试。热态全 profile 匹配照常跳过；被拒的未入 CFG 事务须验证已重新 SEALED，否则终止。真实 63 点回放全程为电压，第 5 点锁存。
-- R92 `0.13.98-r92-quota-age`：三类额度页独立显示 Codex/AGY 年龄（<60 s 蓝青沙漏，之后暗橙分钟数，封顶 `30m+`，未知隐藏）；不增网络/唤醒。Mac 签发证据见 `.artifacts/mosaico/r92-quota-age-<shortsha>/verification.txt`；COM12 与 `ota_0 VALID` 由主控另验。
-- R93 `0.13.99-r93-claude-battery`：CLAUDE/CC/GM、Awake/锁屏额度一位小数与满充锚点；协议、诊断和电池格式不变。Mac 签发/AGY 恢复证据见 `.artifacts/mosaico/r93-claude-battery-<shortsha>/verification.txt`；主控另验 COM12 差分 OTA 和 `ota_1 VALID`。
+- R92 增加独立额度年龄；R93 `0.13.99-r93-claude-battery` 增加 CLAUDE/CC/GM、一位小数和稳态满充锚点。旧签发证据见 `.artifacts/mosaico/r9*-*/verification.txt`。
+- R94 `0.13.100-r94-gauge-upgrade`：保留放电双窗，紧匹配时 4-count 结窗；低端见证加持续净充可先显示 `~` 估算。479 回放由第 6140 行保持 T1；474 的 63 点均为 T3，插电确认后才 `~6%`。Mac 发布证据见 `.artifacts/mosaico/r94-gauge-upgrade-<shortsha>/verification.txt`；COM12 差分及 `ota_0 VALID` 由主控另验。
 
 ## 4. 最小验证命令
 在仓库根目录使用有 `pyserial` 的 Python（可用 ESP-IDF venv）；macOS 用 `python3`，Windows 在已激活的 venv 中用 `python` 替代：
@@ -41,7 +41,7 @@ python3 -m unittest discover -s tools -p test_mosaico_locked_refresh.py
 python3 -m unittest discover -s tools -p test_mosaico_settings_console.py
 ```
 编译器按 `CXX`（可执行文件名或路径）、`PATH` 中的 `riscv32-esp-elf-g++`、`IDF_TOOLS_PATH` 下的工具目录、`~/.espressif/tools`、Windows 的 `C:\Espressif\tools` 顺序查找。
-R93 功能提交在 macmini：Python 3.15.2 / CLT 3.9.6 各通过 85 项（gauge/provider/age/locked/settings/refresh/agy/service：12/2/4/6/8/20/20/13）；ESP-IDF v6.1.1 S31 dual-v2 干净构建通过。均不等同于上板或生产验收。
+R94 另跑 `test_mosaico_official_gauge.py` 和 `test_mosaico_capacity130.py`（后者旧夹具需将其 Windows 路径映射到实际目标编译器）；离线结果不等同于上板验收。
 
 ## 5. 已知坑点与当前阻塞项
 - `.worktreeinclude` 无复制条目；上述最小验证只需本机 Python/pyserial 和可发现的 C++17 工具链。
