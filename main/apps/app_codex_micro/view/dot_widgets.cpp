@@ -17,6 +17,7 @@ struct State {
     uint16_t bp = 0;
     bool known = false, valid = true;
     Icon icon = Icon::Unknown;
+    BatteryStyle batteryStyle = BatteryStyle::Standard;
     uint8_t level = 100;
     uint16_t phase = 0;
     bool motion = false;
@@ -223,9 +224,15 @@ void event(lv_event_t* e) {
         const int oy = a.y1 + (h - (8 * p + d)) / 2;
         const int index = static_cast<int>(s->icon);
         const auto* mask = masks[index >= 0 && index < maskCount ? index : static_cast<int>(Icon::Unknown)];
+        const bool estimated = s->batteryStyle != BatteryStyle::Standard;
+        const bool warning = s->batteryStyle == BatteryStyle::EstimatedWarning || s->level <= 20;
+        const uint32_t fill = warning ? 0xE87575 : 0x68C9D6;
+        const uint32_t outline = warning ? 0xC16169 : 0x59A4B2;
+        const uint32_t darkRail = warning ? 0x7B4349 : 0x39616A;
         for (int y = 0; y < 9; ++y) for (int x = 0; x < 9; ++x) {
             bool lit = (mask[y] & (1 << (8 - x))) != 0;
             const bool compactBattery = s->icon == Icon::BatteryCompact;
+            const bool interior = x>=2 && x<=6 && y>=3 && y<=5;
             if ((s->icon == Icon::Battery || compactBattery) && !s->valid) {
                 // An explicit full-height question mark, never an empty battery.
                 lit = (masks[8][y] & (1 << (8 - x))) != 0;
@@ -233,20 +240,24 @@ void event(lv_event_t* e) {
                 // Seven-column body, separate terminal, five fill columns.
                 lit = (y == 2 || y == 6) ? x >= 1 && x <= 7
                       : (y >= 3 && y <= 5 && (x == 1 || x == 7 || (x == 8 && y == 4)));
-                if (x >= 2 && x <= 6 && y >= 3 && y <= 5) {
+                if (interior) {
                     lit = x - 2 < detail::filledDots(5, s->level * 100);
                 }
             }
             dsc.bg_color = lv_color_hex(s->color);
+            if (estimated) {
+                const bool rail = (y == 2 || y == 6) && x >= 2 && x <= 6 && x % 2 == 0;
+                dsc.bg_color = lv_color_hex(interior ? fill : rail ? darkRail : outline);
+            }
             // Only existing mask/fill dots pulse; zero capacity still has an
             // honest outline that can indicate actual charging.
-            if (lit && ((s->icon == Icon::Battery && s->valid && m.pulse) ||
+            if (lit && !estimated && ((s->icon == Icon::Battery && s->valid && m.pulse) ||
                 ((s->icon == Icon::Arrow || s->icon == Icon::Download || s->icon == Icon::Chip) && m.pulse)))
                 dsc.bg_color = lv_color_mix(lv_color_hex(0xFFFFFF), dsc.bg_color, static_cast<uint8_t>(m.pulse));
             if (compactBattery && s->valid) {
                 lit = (y==2 || y==6) ? x>=1 && x<=7 :
                     y>=3 && y<=5 && (x==1 || x==7 || (x==8 && y==4));
-                if (x>=2 && x<=6 && y>=3 && y<=5) {
+                if (interior) {
                     lit = true;
                     if (static_cast<unsigned>((x-2)*3+5-y)>=mosaico_provider::compactBatteryDots(s->level))
                         dsc.bg_color=lv_color_hex(0x26333B);
@@ -366,14 +377,16 @@ lv_obj_t* createIcon(lv_obj_t* parent, Icon icon, int size, uint32_t color) {
     setIcon(obj, icon, color);
     return obj;
 }
-void setIcon(lv_obj_t* obj, Icon icon, uint32_t color, uint8_t level, bool valid) {
+void setIcon(lv_obj_t* obj, Icon icon, uint32_t color, uint8_t level, bool valid, BatteryStyle batteryStyle) {
     auto* s = state(obj, Kind::Icon);
     if (!s) return;
     const bool battery = icon == Icon::Battery || icon == Icon::BatteryCompact;
     level = battery && valid ? static_cast<uint8_t>(detail::min(100, level)) : 100;
     valid = battery ? valid : true;
-    if (s->icon == icon && s->color == color && s->level == level && s->valid == valid) return;
-    s->icon = icon; s->color = color; s->level = level; s->valid = valid;
+    if (!battery || !valid) batteryStyle = BatteryStyle::Standard;
+    if (s->icon == icon && s->color == color && s->level == level && s->valid == valid &&
+        s->batteryStyle == batteryStyle) return;
+    s->icon = icon; s->color = color; s->level = level; s->valid = valid; s->batteryStyle = batteryStyle;
     lv_obj_invalidate(obj);
 }
 }

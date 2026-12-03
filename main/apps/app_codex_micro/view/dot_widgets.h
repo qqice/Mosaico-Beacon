@@ -4,6 +4,7 @@
 
 namespace mosaico_dot {
 enum class Icon { Wifi, WifiOff, Battery, Bolt, Hourglass, ResetCard, Credit, Clock, Unknown, Gap, Correction, Quota, Coin, Download, Check, Chip, Arrow, Refresh, Cross, Dollar, BatteryCompact };
+enum class BatteryStyle : uint8_t { Standard, Estimated, EstimatedWarning };
 // Allocation failure returns nullptr; setters accept nullptr. LVGL-thread only.
 // Text retains up to 32 glyphs. Longer input gets a trailing '?'; an area too
 // small to fit the retained text shows '?' instead of clipping exact values.
@@ -23,6 +24,7 @@ void setMotion(lv_obj_t* obj, uint16_t phase, bool enabled);
 lv_obj_t* createMeter(lv_obj_t* parent, int width, int height, int rows = 3);
 void setMeter(lv_obj_t* obj, uint16_t basisPoints, bool known, uint32_t foreground = 0x67E7AE);
 lv_obj_t* createIcon(lv_obj_t* parent, Icon kind, int size = 28, uint32_t color = 0xE9EDF2);
-void setIcon(lv_obj_t* obj, Icon kind, uint32_t color, uint8_t level = 100, bool valid = true);
+void setIcon(lv_obj_t* obj, Icon kind, uint32_t color, uint8_t level = 100, bool valid = true,
+             BatteryStyle batteryStyle = BatteryStyle::Standard);
 bool selfTest(); // Pure algorithm check, safe without an LVGL display.
 }

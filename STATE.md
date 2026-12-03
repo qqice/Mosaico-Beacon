@@ -29,7 +29,8 @@ ESP-Mosaico（ESP32-S31）硬件监看 Codex、Antigravity 额度、历史和会
 - SOC：保留 FC+充电见证路径；FC=0 时也允许 ≥10 s 连续有效满容（SOC 100、RM=FCC、≥4160 mV、瞬时/均值 −3..25 mA）建立 Tier 2 `~100%` 锚点。RawCC 跟踪，两窗一致恢复 Tier 1；低压警告退 Tier 3。BLE、原始诊断及保护门槛不变。
 - BQ 冷重配等 ≥10 秒外部供电证据（USB 枚举且非放电，或瞬时/均值均为正充电）；下一次既有无线电空闲检查再试。热态全 profile 匹配照常跳过；被拒的未入 CFG 事务须验证已重新 SEALED，否则终止。真实 63 点回放全程为电压，第 5 点锁存。
 - R92 增加独立额度年龄；R93 `0.13.99-r93-claude-battery` 增加 CLAUDE/CC/GM、一位小数和稳态满充锚点。旧签发证据见 `.artifacts/mosaico/r9*-*/verification.txt`。
-- R94 `0.13.100-r94-gauge-upgrade`：保留放电双窗，紧匹配时 4-count 结窗；低端见证加持续净充可先显示 `~` 估算。479 回放由第 6140 行保持 T1；474 的 63 点均为 T3，插电确认后才 `~6%`。Mac 发布证据见 `.artifacts/mosaico/r94-gauge-upgrade-<shortsha>/verification.txt`；COM12 差分及 `ota_0 VALID` 由主控另验。
+- R94 `0.13.100-r94-gauge-upgrade`：放电双窗紧匹配时 4-count 结窗；低端见证加持续净充可先显示估算。479 回放保持 T1；474 的 63 点均为 T3，插电确认后才 `~6%`。Mac 发布证据见 `.artifacts/mosaico/r94-gauge-upgrade-<shortsha>/verification.txt`。
+- R95 `0.13.101-r95-lock-tier2-icon`：DUAL/FOLLOW 锁屏有效 Tier 2 改用双色暗轨点阵、低电红色，FOLLOW 仅实际充电显示闪电；Tier 1/3、点亮页与电量判定不变。构建和 Mac OTA 证据路径 `.artifacts/mosaico/r95-lock-tier2-icon-<shortsha>/verification.txt`；实机验收由用户自行执行。
 
 ## 4. 最小验证命令
 在仓库根目录使用有 `pyserial` 的 Python（可用 ESP-IDF venv）；macOS 用 `python3`，Windows 在已激活的 venv 中用 `python` 替代：
@@ -40,8 +41,7 @@ python3 -m unittest discover -s tools -p test_mosaico_provider_view.py
 python3 -m unittest discover -s tools -p test_mosaico_locked_refresh.py
 python3 -m unittest discover -s tools -p test_mosaico_settings_console.py
 ```
-编译器按 `CXX`（可执行文件名或路径）、`PATH` 中的 `riscv32-esp-elf-g++`、`IDF_TOOLS_PATH` 下的工具目录、`~/.espressif/tools`、Windows 的 `C:\Espressif\tools` 顺序查找。
-R94 另跑 `test_mosaico_official_gauge.py` 和 `test_mosaico_capacity130.py`（后者旧夹具需将其 Windows 路径映射到实际目标编译器）；离线结果不等同于上板验收。
+编译器按 `CXX`、`PATH`、`IDF_TOOLS_PATH`、`~/.espressif/tools`、`C:\Espressif\tools` 顺序查找；R94 另测 `test_mosaico_official_gauge.py` 和 `test_mosaico_capacity130.py`（旧 Windows 编译器路径夹具已映射）。
 
 ## 5. 已知坑点与当前阻塞项
 - `.worktreeinclude` 无复制条目；上述最小验证只需本机 Python/pyserial 和可发现的 C++17 工具链。

@@ -256,6 +256,7 @@ private:
     lv_obj_t* _lockResetTime = nullptr;
     lv_obj_t* _lockResetIcon = nullptr;
     lv_obj_t* _lockBattery = nullptr;
+    lv_obj_t* _lockFollowBolt = nullptr;
     lv_obj_t* _lockDual = nullptr;
     lv_obj_t* _lockDualClock = nullptr;
     lv_obj_t* _lockDualBattery = nullptr;

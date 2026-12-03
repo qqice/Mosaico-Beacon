@@ -335,6 +335,9 @@ void CodexMicroView::init(lv_obj_t* parent) {
     _lockBatteryIcon = createIcon(_lockPanel, Icon::Battery, 36); place(_lockBatteryIcon, 152, 334);
     _lockBattery = label(_lockPanel, 0, 334, 1, "?", &lv_font_montserrat_20);
     lv_obj_set_size(_lockBattery, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    _lockFollowBolt = createIcon(_lockPanel, Icon::Bolt, 24, Gold);
+    place(_lockFollowBolt, 252, 340);
+    hidden(_lockFollowBolt, true);
     initLockSessions();
     initLockProviders();
     lv_obj_add_flag(_lockPanel, LV_OBJ_FLAG_HIDDEN);
@@ -349,7 +352,7 @@ void CodexMicroView::init(lv_obj_t* parent) {
     lv_obj_set_style_bg_opa(_rotationCurtain, LV_OPA_TRANSP, 0);
     lv_obj_add_flag(_rotationCurtain, LV_OBJ_FLAG_HIDDEN);
     bool widgetsReady = _lockSessionNumbers[5] && _sessionsCounts && _sessionsLink && _sessionNumbers[5] && _settingsStatus && _lockClock && _clockDate && _rotationCurtain && _otaButton && _otaButtonLabel && _otaStageIcon && _otaTitle && _otaModeBadge && _otaPhase && _otaPercent && _otaMeter && _otaArrow && _otaImageIcon && _otaSignatureIcon && _otaSlotNumbers[0] && _otaSlotNumbers[1] && _otaChips[0] && _otaChips[1] && _wifiIcon && _batteryIcon && _boltIcon && _resetCount && _quotaStatus && _clockIcon && _footer && _historyClock && _historyAge && _historyChart && _trendHint && _lockQuota && _lockBatteryIcon && _lockResetIcon && _lockResetTime;
-    widgetsReady = widgetsReady && _lockCreditCoin;
+    widgetsReady = widgetsReady && _lockCreditCoin && _lockFollowBolt;
     widgetsReady = widgetsReady && lockCodexTitle && _codexBody && _agyBody && _agyTitle && _agyGroupButton && _agyGroupLabel &&
         _lockDual && _lockDualClock && _lockDualBattery && _lockDualBatteryText && _lockDualBolt && _lockFollowAgy && _lockFollowAgyTitle;
     for (size_t i=0;i<2;++i) widgetsReady = widgetsReady && _providerButtons[i] && _providerLabels[i] &&
@@ -1736,12 +1739,23 @@ void CodexMicroView::refreshBattery(uint32_t now) {
     const uint32_t color = display.chargeSoon ? Orange : _batteryValid ? levelColor(percent * 100) : Gray;
     const auto* font = display.chargeSoon ? &lv_font_montserrat_14 : &lv_font_montserrat_20;
     if (_locked) {
+        const bool estimated = _batteryValid && display.level.source == mosaico_gauge_trust::Source::SoftwareEstimated;
+        const auto style = !estimated ? BatteryStyle::Standard :
+                           display.chargeSoon ? BatteryStyle::EstimatedWarning : BatteryStyle::Estimated;
         setIcon(_lockDualBattery,Icon::BatteryCompact,display.chargeSoon || _batteryValid ? color : ProviderUnknown,
-            percent,_batteryValid);
-        lv_label_set_text(_lockDualBatteryText,display.level.source == mosaico_gauge_trust::Source::Hardware ? "" : text);
+            percent,_batteryValid,style);
+        lv_label_set_text(_lockDualBatteryText,estimated || display.level.source == mosaico_gauge_trust::Source::Hardware ? "" : text);
         lv_obj_set_style_text_color(_lockDualBatteryText,lv_color_hex(color),0);
+        hidden(_lockDualBatteryText,estimated);
         hidden(_lockDualBolt,!showBolt);
-        // FOLLOW has no separate bolt; retain charging indication in its row.
+        hidden(_lockBattery,estimated);
+        hidden(_lockFollowBolt,!estimated || !_batteryCharging);
+        if (estimated) {
+            place(_lockBatteryIcon,_batteryCharging ? 204 : 222,334);
+            setIcon(_lockBatteryIcon,Icon::Battery,color,percent,true,style);
+            return;
+        }
+        // Keep the legacy FOLLOW charging text for the other tiers.
         if (_batteryCharging) {
             const auto length = std::strlen(text);
             std::snprintf(text+length,sizeof(text)-length," CHG");
