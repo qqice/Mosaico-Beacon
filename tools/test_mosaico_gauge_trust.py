@@ -171,6 +171,13 @@ ROWS479 = """\
 6536 2548632 4170 42 -15 65375 61 94 166 16425
 """
 
+# Extra cycle column. Last full sample from boot 473 and post-check boot
+# snapshots from 474, 478, 479, transcribed from the same source JSONLs.
+BOOT473 = "246 7330576 4197 0 0 65383 65 100 166 20520 2\n"
+BOOT474 = "5991 71557 4070 -73 -89 65384 62 96 182 16425 0\n"
+BOOT478 = "5939 24447 4203 0 0 65380 65 100 166 20520 1\n"
+BOOT479 = "6066 83542 4057 -79 -101 65374 63 97 166 16425 1\n"
+
 CPP = r"""
 #include "mosaico_gauge_trust.h"
 #include <cassert>
@@ -191,12 +198,22 @@ struct LoggedSample {
         s.eligible = (op & 0x0427) == 0x0026;
         s.fullCharge = battery & 0x0200;
         s.lowEndpoint = (op & 0x0008) && (battery & 0x800c) == 0x800c;
+        s.lowBattery = op & 0x0008;
         return true;
+    }
+    Sample boot() {
+        assert(next() && (std::cin >> s.cycles));
+        return s;
     }
 };
 
 void replay() {
     Guard g;
+    const auto saved = makeTrustRecord(true, LoggedSample{}.boot());
+    const auto after0091 = LoggedSample{}.boot();
+    assert(saved.cycles == 2 && after0091.cycles == 0 && after0091.soc == 96);
+    assert(g.applyBootTrust(false, saved, after0091) == TrustWrite::Clear);
+    assert(g.reading().source == Source::VoltageFallback);
     LoggedSample sample;
     const auto& [s,line] = sample;
     unsigned row = 0;
@@ -256,6 +273,143 @@ void replay479() {
         }
     }
     assert(diagnostics == 2 && periodic == 43 && hardware == 35 && sample.line == 6536);
+}
+
+void replay_warm() {
+    const auto boot478 = LoggedSample{}.boot();
+    const auto boot479 = LoggedSample{}.boot();
+    const auto record = makeTrustRecord(true, boot478);
+    Guard g;
+    assert(g.applyBootTrust(true, record, boot478) == TrustWrite::None);
+    assert(g.reading().source == Source::Hardware && g.reading().percent == 100);
+    g = {};
+    assert(g.applyBootTrust(true, record, boot479) == TrustWrite::None);
+    assert(g.reading().source == Source::Hardware && g.reading().percent == 97);
+    LoggedSample sample;
+    unsigned postBoot = 0;
+    while (sample.next()) {
+        if (sample.s.ms <= boot479.ms) continue;
+        assert(g.observe(sample.s) == TrustWrite::None);
+        assert(g.reading().source == Source::Hardware && g.reading().percent == sample.s.soc);
+        ++postBoot;
+    }
+    assert(postBoot == 41 && sample.line == 6536);
+}
+
+Sample restart_sample() {
+    return {1000,65,45,200,3910,-120,-120,70,true,true,true,false,65,false,false,2};
+}
+
+void warm_boundaries() {
+    const auto boot = restart_sample();
+    const auto saved = makeTrustRecord(true, boot);
+    for (const uint8_t soc : {100,70,30}) {
+        for (const uint16_t cycles : {2,3}) {
+            auto s = boot;
+            s.soc = soc;
+            s.cycles = cycles;
+            s.voltageMv = soc == 100 ? 4200 : soc == 70 ? 3900 : 3700;
+            s.remainingMah = (s.fullMah * soc + 50) / 100;
+            Guard g;
+            assert(g.applyBootTrust(true, saved, s) == TrustWrite::None);
+            assert(g.trust() == Trust::Trusted && g.reading().source == Source::Hardware);
+            assert(g.reading().percent == soc);
+        }
+    }
+    auto s = boot;
+    for (const uint16_t fcc : {60,70}) {
+        s.fullMah = fcc;
+        assert(inheritBootTrust(true, saved, s, false));
+    }
+    s = boot;
+    s.soc = 50; s.voltageMv = 3680;
+    assert(inheritBootTrust(true, saved, s, false));
+    s.soc = 25; s.voltageMv = 3580;
+    assert(inheritBootTrust(true, saved, s, false));
+    assert(!inheritBootTrust(true, saved, s, true));
+    s.voltageMv = 3579;
+    assert(!inheritBootTrust(true, saved, s, false));
+    s.soc = 24;
+    assert(inheritBootTrust(true, saved, s, false));
+}
+
+void reject_restart() {
+    const auto boot = restart_sample();
+    const auto saved = makeTrustRecord(true, boot);
+    const auto reject = [](bool warm, TrustRecord record, Sample s) {
+        Guard g;
+        assert(g.applyBootTrust(warm, record, s) == TrustWrite::Clear);
+        assert(g.trust() == Trust::Unknown && g.reading().source == Source::VoltageFallback);
+    };
+    reject(false, saved, boot); // Cold or deferred, even if all registers agree.
+    reject(true, {}, boot);
+    auto corrupt = saved; corrupt.cycles ^= 1; reject(true, corrupt, boot);
+    corrupt = saved; ++corrupt.version; reject(true, corrupt, boot);
+    corrupt = saved; corrupt.trusted = 2; reject(true, corrupt, boot);
+    auto s = boot; s.cycles = 0; reject(true, saved, s);
+    s = boot; ++s.designMah; reject(true, saved, s);
+    s = boot; s.fullMah -= 6; reject(true, saved, s);
+    s = boot; s.fullMah += 6; reject(true, saved, s);
+    s = boot; s.fullMah = 0; reject(true, makeTrustRecord(true, s), boot);
+    s = boot; s.fullMah = 0; reject(true, saved, s);
+    s = boot; s.remainingMah = s.fullMah + 1; reject(true, saved, s);
+    s = boot; s.readable = false; reject(true, saved, s);
+    s = boot; s.eligible = false; reject(true, saved, s);
+    s = boot; s.counterValid = false; reject(true, saved, s);
+    s = boot; s.lowBattery = true; reject(true, saved, s); // EDV2 without FD/TDA.
+    s = boot; s.soc = 96; s.voltageMv = 3622; reject(true, saved, s);
+    s = boot; s.soc = 50; s.voltageMv = 3679; reject(true, saved, s);
+    s = boot; s.soc = 25; s.voltageMv = 3579; reject(true, saved, s);
+    Guard warned;
+    s.voltageMv = 3610; // Otherwise eligible at 25%; warning is a separate veto.
+    for (unsigned i=0;i<3;++i) { warned.observe(s); s.ms += 5000; }
+    assert(warned.chargeSoon() && inheritBootTrust(true, saved, s, false));
+    assert(warned.applyBootTrust(true, saved, s) == TrustWrite::Clear);
+    Guard cleared;
+    assert(cleared.applyBootTrust(true, makeTrustRecord(false), boot) == TrustWrite::None);
+    assert(cleared.trust() == Trust::Unknown && !cleared.reading().percent);
+}
+
+void inherited_decoupling() {
+    const auto boot = restart_sample();
+    const auto saved = makeTrustRecord(true, boot);
+    for (const bool single : {false,true}) {
+        Guard g;
+        assert(g.applyBootTrust(true, saved, boot) == TrustWrite::None);
+        auto s = boot;
+        if (!single) {
+            s.ms += 60000; s.rawCc += 2;
+            assert(g.observe(s) == TrustWrite::None && g.trust() == Trust::Trusted);
+            s.ms += 60000; s.rawCc += 2;
+            assert(g.observe(s) == TrustWrite::None && g.trust() == Trust::Trusted);
+        }
+        s.ms += Guard::MaxGapMs; s.rawCc = boot.rawCc + 5;
+        assert(g.observe(s) == TrustWrite::Clear && g.trust() == Trust::Untrusted);
+        assert(g.reading().source == Source::SoftwareEstimated && g.reading().percent == 62);
+        s.ms += 60000; ++s.rawCc;
+        assert(g.observe(s) == TrustWrite::None); // No repeated clearing while stalled.
+        Guard restart;
+        assert(restart.applyBootTrust(true, makeTrustRecord(false), s) == TrustWrite::None);
+        assert(restart.trust() == Trust::Unknown && !restart.reading().percent);
+    }
+    Guard edv;
+    assert(edv.applyBootTrust(true, saved, boot) == TrustWrite::None);
+    auto s = boot;
+    s.ms += 60000; ++s.rawCc;
+    s.remainingMah = 4; s.soc = 6; s.voltageMv = 3530; s.lowBattery = true;
+    assert(edv.observe(s) == TrustWrite::Clear && edv.trust() == Trust::Untrusted);
+    assert(edv.reading().source == Source::VoltageFallback);
+
+    Guard learned;
+    s = boot;
+    assert(learned.observe(s) == TrustWrite::None);
+    for (unsigned i=0;i<4;++i) {
+        s.ms += 60000; s.rawCc += 2; s.remainingMah -= 2;
+        assert(learned.observe(s) == (i == 3 ? TrustWrite::Save : TrustWrite::None));
+    }
+    assert(learned.trust() == Trust::Trusted);
+    s.ms += 60000; s.cycles++; s.rawCc++; s.remainingMah--;
+    assert(learned.observe(s) == TrustWrite::None); // Normal cycling does not rewrite the record.
 }
 
 void low_endpoint() {
@@ -658,6 +812,10 @@ int main(int argc, char** argv) {
     const std::string_view which{argv[1]};
     if (which == "replay") replay();
     else if (which == "replay479") replay479();
+    else if (which == "replay_warm") replay_warm();
+    else if (which == "warm_boundaries") warm_boundaries();
+    else if (which == "reject_restart") reject_restart();
+    else if (which == "inherited_decoupling") inherited_decoupling();
     else if (which == "low_endpoint") low_endpoint();
     else if (which == "tight") tight_windows();
     else if (which == "healthy") healthy();
@@ -689,6 +847,7 @@ uint64_t now;
 uint16_t op, dc, fcc, normal_gauge_target;
 unsigned probes, keys, entries, reinit, seals;
 bool warmMatch, failSeal, loseBeforeCfg, failEnter;
+bool noReinit;
 
 int i2c_master_transmit(uintptr_t token, const uint8_t* bytes, size_t len, int) {
     assert(token == gauge && len == 3 && bytes[0] == 0);
@@ -736,7 +895,8 @@ APPLY
 bool authorize(uint16_t control) { return power.authorizeBoot(now,control == 0x0090); }
 OfficialApply probe() {
     char details[128];
-    const auto result = gauge_official_apply_locked(65,details,sizeof(details),false,authorize);
+    noReinit = false;
+    const auto result = gauge_official_apply_locked(65,details,sizeof(details),false,authorize,&noReinit);
     if (result == OfficialApply::DeferredForPower) power.defer();
     else if (result == OfficialApply::Verified) power.verified();
     return result;
@@ -762,7 +922,7 @@ void cold_reprovision() {
     reset_cold();
     warmMatch = true;
     assert(power.checkProfile(now,false) && probe() == OfficialApply::Verified);
-    assert(!keys && !entries && !reinit && seals == 1 && ((op >> 1) & 3) == 3);
+    assert(noReinit && !keys && !entries && !reinit && seals == 1 && ((op >> 1) & 3) == 3);
 
     reset_cold();
     dc = fcc = 3000;
@@ -776,12 +936,12 @@ void cold_reprovision() {
     }
     stabilize(false); // a charge-only supply still qualifies by measured net charge
     assert(power.checkProfile(now,true) && probe() == OfficialApply::Verified);
-    assert(probes == 1 && entries == 1 && reinit == 1 && seals == 1 && dc == 65);
+    assert(!noReinit && probes == 1 && entries == 1 && reinit == 1 && seals == 1 && dc == 65);
     assert(!authorize(0xffff) && !authorize(0x0090));
 
     reset_cold();
     assert(power.checkProfile(now,false) && probe() == OfficialApply::DeferredForPower);
-    assert(probes == 1 && !keys && !entries && !reinit && seals == 1 && ((op >> 1) & 3) == 3);
+    assert(!noReinit && probes == 1 && !keys && !entries && !reinit && seals == 1 && ((op >> 1) & 3) == 3);
     assert(!power.checkProfile(now,false)); // 65/65 may still have a mismatched CEDV profile
     stabilize(true);
     loseBeforeCfg = true;
@@ -837,8 +997,17 @@ class GaugeTrustTests(unittest.TestCase):
             "voltage_mv", "current_ma", "average_current_ma", "raw_cc", "remaining_mah",
             "soc", "operation", "battery")))
 
+    def check_boot_fixture(self, path, boot, expected):
+        line, *rest = map(int, expected.split())
+        with path.open(encoding="utf-8") as f:
+            record = next(json.loads(row) for n, row in enumerate(f, 1) if n == line)
+        self.assertEqual(record["page_boot"], boot)
+        self.assertEqual((*self.logged_row(line, record), record["gauge"]["cycles"]), (line, *rest))
+
     def test_run1_boot474_replay(self):
         if RUN1.is_file():
+            self.check_boot_fixture(RUN1, 473, BOOT473)
+            self.check_boot_fixture(RUN1, 474, BOOT474)
             rows = []
             for line, record in enumerate(RUN1.read_text(encoding="utf-8").splitlines(), 1):
                 r = json.loads(record)
@@ -849,7 +1018,7 @@ class GaugeTrustTests(unittest.TestCase):
                     continue
                 rows.append(self.logged_row(line, r))
             self.assertEqual(rows, [tuple(map(int, row.split())) for row in ROWS.splitlines()])
-        self.run_case("replay", ROWS)
+        self.run_case("replay", BOOT473 + BOOT474 + ROWS)
 
     def test_boot479_native_through_charge_after_reload(self):
         if R93.is_file():
@@ -866,6 +1035,21 @@ class GaugeTrustTests(unittest.TestCase):
             self.assertEqual(sorted(rows, key=lambda row: row[1]),
                              [tuple(map(int, row.split())) for row in ROWS479.splitlines()])
         self.run_case("replay479", ROWS479)
+
+    def test_inherited_native_through_real_warm_boots(self):
+        if R93.is_file():
+            self.check_boot_fixture(R93, 478, BOOT478)
+            self.check_boot_fixture(R93, 479, BOOT479)
+        self.run_case("replay_warm", BOOT478 + BOOT479 + ROWS479)
+
+    def test_warm_inheritance_boundaries(self):
+        self.run_case("warm_boundaries")
+
+    def test_cold_por_bad_record_and_low_voltage_reject_inheritance(self):
+        self.run_case("reject_restart")
+
+    def test_inherited_decoupling_revokes_and_normal_tracking_does_not_write(self):
+        self.run_case("inherited_decoupling")
 
     def replay_low(self, rows, first=0, percent=0, epoch_line=0):
         self.run_case("low_endpoint", f"{first} {percent} {epoch_line}\n" + "\n".join(

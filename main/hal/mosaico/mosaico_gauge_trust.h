@@ -1,6 +1,9 @@
 #pragma once
 
+#include "mosaico_gauge_model.h"
+
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <optional>
@@ -8,6 +11,7 @@
 namespace mosaico_gauge_trust {
 enum class Trust : uint8_t { Unknown, Untrusted, Trusted };
 enum class Source : uint8_t { VoltageFallback, SoftwareEstimated, Hardware };
+enum class TrustWrite : uint8_t { None, Save, Clear };
 
 struct Reading {
     Source source = Source::VoltageFallback;
@@ -34,7 +38,41 @@ struct Sample {
     bool readable, eligible, counterValid, fullCharge;
     uint16_t fullMah;
     bool lowEndpoint = false; // Valid EDV2 + FD + TDA + BATTPRES observation.
+    bool lowBattery = false; // EDV2 alone vetoes inheritance.
+    uint16_t cycles = 0;
 };
+
+struct TrustRecord {
+    uint8_t version, trusted;
+    uint16_t designMah, fccMah, cycles;
+    uint32_t crc;
+};
+static_assert(offsetof(TrustRecord, crc) == 8 && sizeof(TrustRecord) == 12);
+constexpr uint8_t TrustRecordVersion = 1;
+
+inline TrustRecord makeTrustRecord(bool trusted, const Sample& s = {})
+{
+    TrustRecord r{TrustRecordVersion, uint8_t(trusted), s.designMah, s.fullMah, s.cycles, 0};
+    r.crc = mosaico_gauge::crc32(&r, offsetof(TrustRecord, crc));
+    return r;
+}
+
+inline bool validTrustRecord(const TrustRecord& r)
+{
+    return r.version == TrustRecordVersion && r.trusted <= 1 &&
+        r.crc == mosaico_gauge::crc32(&r, offsetof(TrustRecord, crc));
+}
+
+inline bool inheritBootTrust(bool warmSkip, const TrustRecord& saved, const Sample& s, bool chargeSoon)
+{
+    const int fccDelta = int(s.fullMah) - saved.fccMah;
+    return warmSkip && validTrustRecord(saved) && saved.trusted &&
+        s.readable && s.eligible && s.counterValid && !s.lowBattery &&
+        s.designMah == saved.designMah && saved.fccMah > 0 && s.fullMah > 0 &&
+        s.remainingMah <= s.fullMah && fccDelta >= -5 && fccDelta <= 5 && s.cycles >= saved.cycles &&
+        !chargeSoon && !(s.soc >= 50 && s.voltageMv < 3680) &&
+        !(s.soc >= 25 && s.voltageMv < 3580);
+}
 
 // Presentation only: same-session voltage/coulomb evidence, no power admission.
 class Guard {
@@ -52,8 +90,24 @@ public:
         return {Source::VoltageFallback, std::nullopt, previous.readable ? previous.voltageMv : uint16_t(0)};
     }
 
-    void observe(const Sample& sample)
+    TrustWrite applyBootTrust(bool warmSkip, const TrustRecord& saved, const Sample& s)
     {
+        const bool inherit = state != Trust::Untrusted && inheritBootTrust(warmSkip, saved, s, warning);
+        invalidate();
+        if (!inherit)
+            return validTrustRecord(saved) && !saved.trusted ? TrustWrite::None : TrustWrite::Clear;
+        state = Trust::Trusted;
+        inherited = true;
+        design = s.designMah;
+        previous = s;
+        restart(s);
+        setEstimate(s);
+        return TrustWrite::None; // The disk witness is already valid; do not refresh it.
+    }
+
+    TrustWrite observe(const Sample& sample)
+    {
+        const auto before = state;
         const bool consecutive = previous.readable && sample.readable &&
             sample.ms > previous.ms && sample.ms - previous.ms <= MaxGapMs;
         const bool gap = previous.readable && sample.ms > previous.ms &&
@@ -89,6 +143,7 @@ public:
             if (stepRm > stepCc + 2 || stepRm < -1) {
                 // An EDV correction is not coulomb tracking and cannot
                 // contribute recovery evidence, even if it ends the plateau.
+                if (inherited && sample.lowBattery) estimateFcc = 0;
                 state = Trust::Untrusted;
                 restart(sample);
             } else {
@@ -101,7 +156,8 @@ public:
                 // elapsed evidence. Never shorten the five-count stall check.
                 const bool tight = state != Trust::Trusted && cc >= 4 && ccSteps >= 2 &&
                     rmSteps >= 2 && sample.ms - anchorMs >= 60000 && magnitude(rm - cc) <= 1;
-                if ((cc >= 5 || tight) && intervals >= 2) {
+                const bool inheritedStall = inherited && cc >= 5 && rm < cc - 2;
+                if (((cc >= 5 || tight) && intervals >= 2) || inheritedStall) {
                     // Two native counts cover register quantization and
                     // non-atomic reads. A net plateau fails at +5 counts.
                     if (rm < cc - 2 || rm > cc + 2) {
@@ -138,12 +194,20 @@ public:
         }
         if (!ccReset && !jump) trackLowEndpoint(sample, consecutive && !newProfile, stepCc);
         previous = sample;
+        if (state == before) return TrustWrite::None;
+        if (state == Trust::Trusted) return TrustWrite::Save;
+        if (state == Trust::Untrusted) {
+            inherited = false;
+            return TrustWrite::Clear;
+        }
+        return TrustWrite::None;
     }
 
     // Epoch changes revoke trust but never clear a recorded decoupling.
     void invalidate()
     {
         if (state == Trust::Trusted) state = Trust::Unknown;
+        inherited = false;
         previous = {};
         matchingWindows = lowSamples = 0;
         warning = false;
@@ -328,7 +392,7 @@ private:
     uint16_t estimateFcc = 0;
     unsigned lowSamples = 0;
     LowCharge low;
-    bool warning = false;
+    bool warning = false, inherited = false;
 };
 
 // Debounced evidence of external power; USB enumeration is not a VBUS

@@ -303,6 +303,8 @@ int64_t battery_sample_us = 0;
 Hal::BatteryTelemetry battery_telemetry;
 mosaico_gauge_trust::Guard gauge_trust; // battery_mutex; presentation only
 mosaico_gauge_trust::ColdReloadGate cold_reload; // transaction -> battery lock order
+std::optional<mosaico_gauge_trust::TrustRecord> saved_gauge_trust; // battery_mutex
+bool gauge_trust_loaded = false, gauge_boot_cold = false;
 uint16_t boot_gauge_capacity = 0; // preserve selection across a proven no-CFG deferral
 int64_t display_sample_us = 0, display_reload_us = 0;
 portMUX_TYPE touch_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -699,6 +701,74 @@ void sample_battery_locked(bool refresh = false)
         battery_mv = sample.voltageMv;
         battery_raw_ma = sample.currentMa;
     }
+}
+
+mosaico_gauge_trust::Sample display_gauge_sample_locked()
+{
+    const auto& t = battery_telemetry;
+    const bool edv2 = t.operationStatus & 0x0008;
+    return {uint64_t(battery_sample_us) / 1000, t.designMah, t.remainingMah, t.rawCoulombMah,
+            t.voltageMv, t.currentMa, t.averageCurrentMa, t.reportedSoc,
+            t.valid, t.nominalConfigured && !t.knownSafetyCalibrationMismatch && !cold_reload.needsPower(),
+            t.rawCoulombValid, bool(t.batteryStatus & 0x0200), t.fullMah,
+            edv2 && (t.batteryStatus & 0x800c) == 0x800c, edv2, t.cycleCount};
+}
+
+constexpr char GaugeTrustKey[] = "display_t1";
+void load_gauge_trust_locked()
+{
+    if (gauge_trust_loaded) return;
+    gauge_trust_loaded = true;
+    mosaico_gauge_trust::TrustRecord record{};
+    nvs_handle_t handle = 0;
+    auto result = nvs_open("gaugecal", NVS_READONLY, &handle);
+    size_t size = sizeof(record);
+    if (result == ESP_OK) {
+        result = nvs_get_blob(handle, GaugeTrustKey, &record, &size);
+        nvs_close(handle);
+    }
+    if (result == ESP_ERR_NVS_NOT_FOUND) return;
+    if (result == ESP_OK && size == sizeof(record) && mosaico_gauge_trust::validTrustRecord(record)) {
+        saved_gauge_trust = record;
+    } else {
+        ESP_LOGW(Tag, "Gauge display trust record unusable: %s (size %u)",
+                 esp_err_to_name(result), unsigned(size));
+        saved_gauge_trust.emplace(); // Invalid; a boot rejection can replace it.
+    }
+}
+
+void persist_gauge_trust_locked(mosaico_gauge_trust::TrustWrite action,
+                               const mosaico_gauge_trust::Sample& sample = {})
+{
+    using namespace mosaico_gauge_trust;
+    if (action == TrustWrite::None) return;
+    load_gauge_trust_locked();
+    const bool trusted = action == TrustWrite::Save;
+    if (!trusted && !saved_gauge_trust) return; // No record is already fail-closed.
+    const auto record = trusted ? makeTrustRecord(true, sample) : makeTrustRecord(false);
+    if (saved_gauge_trust && std::memcmp(&*saved_gauge_trust, &record, sizeof(record)) == 0) return;
+    nvs_handle_t handle = 0;
+    auto result = nvs_open("gaugecal", NVS_READWRITE, &handle);
+    if (result == ESP_OK) {
+        result = nvs_set_blob(handle, GaugeTrustKey, &record, sizeof(record));
+        if (result == ESP_OK) result = nvs_commit(handle);
+        nvs_close(handle);
+    }
+    if (result == ESP_OK) {
+        saved_gauge_trust = record;
+    } else {
+        if (!trusted) saved_gauge_trust.emplace(); // Block reuse in RAM, even on NVS failure.
+        ESP_LOGE(Tag, "Gauge display trust commit (trusted=%d) failed: %s",
+                 int(trusted), esp_err_to_name(result));
+    }
+}
+
+void note_gauge_boot_cold_locked()
+{
+    if (gauge_boot_cold) return;
+    gauge_boot_cold = true;
+    gauge_trust.invalidate();
+    persist_gauge_trust_locked(mosaico_gauge_trust::TrustWrite::Clear);
 }
 
 enum class GaugeCommand : uint16_t { Identity = 0x0001, EnterConfig = 0x0090, ExitReinit = 0x0091 };
@@ -1962,11 +2032,13 @@ Hal::BatteryDisplay Hal::batteryDisplay(bool sample)
         cold_reload.observe(uint64_t(battery_sample_us)/1000, t.powerReadValid &&
             mosaico_gauge::bootReloadPhysical(t.operationStatus,t.voltageMv,t.temperatureDeciK,t.currentMa,t.averageCurrentMa),
             t.currentMa,t.averageCurrentMa,usb.effective_active,usb.unmounts);
-        gauge_trust.observe({uint64_t(battery_sample_us) / 1000, t.designMah, t.remainingMah,
-            t.rawCoulombMah, t.voltageMv, t.currentMa, t.averageCurrentMa, t.reportedSoc,
-            t.valid, t.nominalConfigured && !t.knownSafetyCalibrationMismatch && !cold_reload.needsPower(),
-            t.rawCoulombValid, bool(t.batteryStatus & 0x0200), t.fullMah, // BatteryStatus.FC
-            bool((t.operationStatus & 0x0008) && (t.batteryStatus & 0x800c) == 0x800c)}); // EDV2 + FD/TDA/BATTPRES
+        const auto observed = display_gauge_sample_locked();
+        const auto action = gauge_trust.observe(observed);
+        // Before gauge-boot completes, RAM evidence may revoke but cannot
+        // overwrite the saved witness with a pre-admission sample.
+        if (action == mosaico_gauge_trust::TrustWrite::Clear ||
+            gauge_boot_info.status != GaugeBootReloadStatus::Deferred)
+            persist_gauge_trust_locked(action, observed);
     }
     auto level = gauge_trust.reading();
     level.voltageMv = voltage;
@@ -2710,6 +2782,9 @@ uint64_t refresh_cold_power_locked()
 
 bool boot_cold_write_allowed(uint16_t control)
 {
+    // Vendor calls this gate only on a profile mismatch, before a full-access
+    // key or 0090 can be submitted. Remember even a proven no-CFG deferral.
+    note_gauge_boot_cold_locked();
     const auto now = refresh_cold_power_locked();
     return cold_reload.authorizeBoot(now,control == 0x0090);
 }
@@ -2722,7 +2797,7 @@ bool restore_cold_write_allowed(uint16_t)
 enum class OfficialApply { Verified, DeferredForPower, Failed };
 
 OfficialApply gauge_official_apply_locked(uint16_t capacity, char* details, size_t size,
-                                         bool strictFcc, MosaicoGaugeWriteGate gate)
+                                         bool strictFcc, MosaicoGaugeWriteGate gate, bool* noReinit = nullptr)
 {
     using namespace mosaico_gauge;
     const auto official = mosaico_official_gauge_apply(gauge, capacity, gate);
@@ -2739,6 +2814,7 @@ OfficialApply gauge_official_apply_locked(uint16_t capacity, char* details, size
     const bool verified = applied && observed && configExitAccepted(operation) &&
                           ((operation >> 1) & 3) == 3 && capacityValid && (!strictFcc || fcc == capacity);
     if (verified) {
+        if (noReinit) *noReinit = !official.exitAttempted && !official.powerDeferred;
         // Equivalent runtime selection only: do not write NVS or revive old gates.
         if (capacity == 65) normal_gauge_target = 65;
         return OfficialApply::Verified;
@@ -2973,7 +3049,9 @@ Hal::GaugeBootReloadStatus Hal::gaugeBootReload(char* reason, size_t reasonSize)
     }
     // Destroyed after inner battery locks, before outer transaction lock. Every
     // terminal path, including early skip/critical, has exactly one after record.
+    bool noReinit = false;
     struct DiagnosticFinish {
+        const bool& noReinit;
         ~DiagnosticFinish() {
             if(gauge_boot_info.status==Status::Deferred || gauge_boot_after.phase)return;
             std::lock_guard<std::mutex> battery(battery_mutex);
@@ -2984,8 +3062,21 @@ Hal::GaugeBootReloadStatus Hal::gaugeBootReload(char* reason, size_t reasonSize)
             gauge_engine_locked(gauge_engine_after,mosaico_gauge_status::BootAfter,static_cast<uint8_t>(gauge_boot_info.status));
             gauge_diagnostic_locked(gauge_boot_after,mosaico_gauge_status::BootAfter,
                                     static_cast<uint8_t>(gauge_boot_info.status));
+            // Applied alone also describes a cold 0091. Only the verified
+            // full-profile skip, with no cold path this boot, may inherit.
+            const bool warmSkip = gauge_boot_info.status == Status::Applied && noReinit && !gauge_boot_cold;
+            load_gauge_trust_locked();
+            if (warmSkip) sample_battery_locked(true);
+            const auto sample = warmSkip ? display_gauge_sample_locked() : mosaico_gauge_trust::Sample{};
+            persist_gauge_trust_locked(gauge_trust.applyBootTrust(
+                warmSkip, saved_gauge_trust.value_or(mosaico_gauge_trust::TrustRecord{}), sample));
+            if (warmSkip) {
+                // The fresh post-check sweep was already evaluated once.
+                display_reload_us = gauge_boot_after.sampledUs;
+                display_sample_us = battery_sample_us;
+            }
         }
-    } diagnosticFinish;
+    } diagnosticFinish{noReinit};
     // Terminal refusals also cancel the one-shot arm through finish().
     if (gaugeScaleTrialActive()) {
         return finish(Status::Skipped, "boot_official_active_or_unknown_experiment_no_write");
@@ -3018,6 +3109,7 @@ Hal::GaugeBootReloadStatus Hal::gaugeBootReload(char* reason, size_t reasonSize)
             return finish(Status::Deferred,"boot_official_deferred_factory_physical");
         if(!gauge_identity())
             return finish(Status::Deferred,"boot_official_deferred_factory_identity");
+        note_gauge_boot_cold_locked();
         const auto now=refresh_cold_power_locked();
         if(!cold_reload.checkProfile(now,true))return deferForPower();
     }
@@ -3047,7 +3139,7 @@ Hal::GaugeBootReloadStatus Hal::gaugeBootReload(char* reason, size_t reasonSize)
     }
     char details[128]{};
     gauge_boot_info.attempted = true; // Latch before vendor can submit its first write; never replay failures.
-    const auto result=gauge_official_apply_locked(capacity,details,sizeof(details),capacity==130,boot_cold_write_allowed);
+    const auto result=gauge_official_apply_locked(capacity,details,sizeof(details),capacity==130,boot_cold_write_allowed,&noReinit);
     if(result==OfficialApply::DeferredForPower) {
         if(capacity==130) {
             capacity_test.possiblyChanged=false;
