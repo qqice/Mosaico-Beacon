@@ -847,7 +847,6 @@ uint64_t now;
 uint16_t op, dc, fcc, normal_gauge_target;
 unsigned probes, keys, entries, reinit, seals;
 bool warmMatch, failSeal, loseBeforeCfg, failEnter;
-bool noReinit;
 
 int i2c_master_transmit(uintptr_t token, const uint8_t* bytes, size_t len, int) {
     assert(token == gauge && len == 3 && bytes[0] == 0);
@@ -895,8 +894,7 @@ APPLY
 bool authorize(uint16_t control) { return power.authorizeBoot(now,control == 0x0090); }
 OfficialApply probe() {
     char details[128];
-    noReinit = false;
-    const auto result = gauge_official_apply_locked(65,details,sizeof(details),false,authorize,&noReinit);
+    const auto result = gauge_official_apply_locked(65,details,sizeof(details),false,authorize);
     if (result == OfficialApply::DeferredForPower) power.defer();
     else if (result == OfficialApply::Verified) power.verified();
     return result;
@@ -922,7 +920,7 @@ void cold_reprovision() {
     reset_cold();
     warmMatch = true;
     assert(power.checkProfile(now,false) && probe() == OfficialApply::Verified);
-    assert(noReinit && !keys && !entries && !reinit && seals == 1 && ((op >> 1) & 3) == 3);
+    assert(!keys && !entries && !reinit && seals == 1 && ((op >> 1) & 3) == 3);
 
     reset_cold();
     dc = fcc = 3000;
@@ -936,12 +934,12 @@ void cold_reprovision() {
     }
     stabilize(false); // a charge-only supply still qualifies by measured net charge
     assert(power.checkProfile(now,true) && probe() == OfficialApply::Verified);
-    assert(!noReinit && probes == 1 && entries == 1 && reinit == 1 && seals == 1 && dc == 65);
+    assert(probes == 1 && entries == 1 && reinit == 1 && seals == 1 && dc == 65);
     assert(!authorize(0xffff) && !authorize(0x0090));
 
     reset_cold();
     assert(power.checkProfile(now,false) && probe() == OfficialApply::DeferredForPower);
-    assert(!noReinit && probes == 1 && !keys && !entries && !reinit && seals == 1 && ((op >> 1) & 3) == 3);
+    assert(probes == 1 && !keys && !entries && !reinit && seals == 1 && ((op >> 1) & 3) == 3);
     assert(!power.checkProfile(now,false)); // 65/65 may still have a mismatched CEDV profile
     stabilize(true);
     loseBeforeCfg = true;

@@ -2797,7 +2797,7 @@ bool restore_cold_write_allowed(uint16_t)
 enum class OfficialApply { Verified, DeferredForPower, Failed };
 
 OfficialApply gauge_official_apply_locked(uint16_t capacity, char* details, size_t size,
-                                         bool strictFcc, MosaicoGaugeWriteGate gate, bool* noReinit = nullptr)
+                                         bool strictFcc, MosaicoGaugeWriteGate gate)
 {
     using namespace mosaico_gauge;
     const auto official = mosaico_official_gauge_apply(gauge, capacity, gate);
@@ -2814,7 +2814,6 @@ OfficialApply gauge_official_apply_locked(uint16_t capacity, char* details, size
     const bool verified = applied && observed && configExitAccepted(operation) &&
                           ((operation >> 1) & 3) == 3 && capacityValid && (!strictFcc || fcc == capacity);
     if (verified) {
-        if (noReinit) *noReinit = !official.exitAttempted && !official.powerDeferred;
         // Equivalent runtime selection only: do not write NVS or revive old gates.
         if (capacity == 65) normal_gauge_target = 65;
         return OfficialApply::Verified;
@@ -3049,9 +3048,7 @@ Hal::GaugeBootReloadStatus Hal::gaugeBootReload(char* reason, size_t reasonSize)
     }
     // Destroyed after inner battery locks, before outer transaction lock. Every
     // terminal path, including early skip/critical, has exactly one after record.
-    bool noReinit = false;
     struct DiagnosticFinish {
-        const bool& noReinit;
         ~DiagnosticFinish() {
             if(gauge_boot_info.status==Status::Deferred || gauge_boot_after.phase)return;
             std::lock_guard<std::mutex> battery(battery_mutex);
@@ -3062,9 +3059,9 @@ Hal::GaugeBootReloadStatus Hal::gaugeBootReload(char* reason, size_t reasonSize)
             gauge_engine_locked(gauge_engine_after,mosaico_gauge_status::BootAfter,static_cast<uint8_t>(gauge_boot_info.status));
             gauge_diagnostic_locked(gauge_boot_after,mosaico_gauge_status::BootAfter,
                                     static_cast<uint8_t>(gauge_boot_info.status));
-            // Applied alone also describes a cold 0091. Only the verified
-            // full-profile skip, with no cold path this boot, may inherit.
-            const bool warmSkip = gauge_boot_info.status == Status::Applied && noReinit && !gauge_boot_cold;
+            // The vendor's only successful path before invoking the cold
+            // write gate is the full-profile match-and-skip path.
+            const bool warmSkip = gauge_boot_info.status == Status::Applied && !gauge_boot_cold;
             load_gauge_trust_locked();
             if (warmSkip) sample_battery_locked(true);
             const auto sample = warmSkip ? display_gauge_sample_locked() : mosaico_gauge_trust::Sample{};
@@ -3076,7 +3073,7 @@ Hal::GaugeBootReloadStatus Hal::gaugeBootReload(char* reason, size_t reasonSize)
                 display_sample_us = battery_sample_us;
             }
         }
-    } diagnosticFinish{noReinit};
+    } diagnosticFinish;
     // Terminal refusals also cancel the one-shot arm through finish().
     if (gaugeScaleTrialActive()) {
         return finish(Status::Skipped, "boot_official_active_or_unknown_experiment_no_write");
@@ -3139,7 +3136,7 @@ Hal::GaugeBootReloadStatus Hal::gaugeBootReload(char* reason, size_t reasonSize)
     }
     char details[128]{};
     gauge_boot_info.attempted = true; // Latch before vendor can submit its first write; never replay failures.
-    const auto result=gauge_official_apply_locked(capacity,details,sizeof(details),capacity==130,boot_cold_write_allowed,&noReinit);
+    const auto result=gauge_official_apply_locked(capacity,details,sizeof(details),capacity==130,boot_cold_write_allowed);
     if(result==OfficialApply::DeferredForPower) {
         if(capacity==130) {
             capacity_test.possiblyChanged=false;
