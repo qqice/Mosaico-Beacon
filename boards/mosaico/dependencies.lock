@@ -151,7 +151,7 @@ dependencies:
       require: private
       version: '>=5.0'
     source:
-      registry_url: https://components.espressif.com
+      registry_url: https://components.espressif.com/
       type: service
     targets:
     - esp32s2
@@ -163,7 +163,7 @@ dependencies:
   idf:
     source:
       type: idf
-    version: 6.1.0
+    version: 6.2.0
   lvgl/lvgl:
     dependencies: []
     source:
@@ -192,9 +192,10 @@ direct_dependencies:
 - espressif/esp_lvgl_port
 - espressif/esp_tinyusb
 - espressif/spi_nand_flash
+- espressif/tinyusb
 - idf
 - lvgl/lvgl
 - waveshare/esp_lcd_touch_cst9217
-manifest_hash: f8ecca07be59204cf0b6476ba6b90368c0a337cae26d067115bb42d3da021d22
+manifest_hash: aae3465a7c81556cc70b31e7e4fe3aa6c565393cb108362d74b8aeb5c035d307
 target: esp32s31
 version: 3.0.0

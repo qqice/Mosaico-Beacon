@@ -1,6 +1,6 @@
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.22)
 if(DEFINED IDF_TARGET AND NOT IDF_TARGET STREQUAL "esp32s31")
-    message(FATAL_ERROR "Mosaico requires preview target esp32s31")
+    message(FATAL_ERROR "Mosaico requires target esp32s31")
 endif()
 set(IDF_TARGET "esp32s31" CACHE STRING "Mosaico chip target")
 get_filename_component(STOPWATCH_ROOT "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)

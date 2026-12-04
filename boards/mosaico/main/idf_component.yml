@@ -1,5 +1,5 @@
 dependencies:
-  idf: ">=6.1.0,<6.2.0"
+  idf: ">=6.2.0,<6.3.0"
   espressif/spi_nand_flash: "1.4.1"
   espressif/dhara: "1.0.0"
   espressif/cjson: "^1.7.19"
@@ -8,5 +8,6 @@ dependencies:
   espressif/esp_lvgl_port: "2.9.0"
   espressif/bmi270: "1.1.0"
   espressif/esp_tinyusb: "2.2.1"
+  espressif/tinyusb: "0.21.0~1"
   lvgl/lvgl:
     override_path: "../../../components/lvgl"

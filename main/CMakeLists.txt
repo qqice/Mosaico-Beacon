@@ -44,6 +44,12 @@ idf_component_register(
     INCLUDE_DIRS 
         ${MY_INCS}
     LDFRAGMENTS ${APP_LDFRAGMENTS}
+    PRIV_REQUIRES
+        esp_image_verify app_update mbedtls
+        bt esp_hid esp_driver_gpio esp_driver_i2c esp_driver_ledc esp_driver_spi
+        esp_driver_uart esp_driver_usb_serial_jtag esp_event esp_http_client esp_lcd
+        esp_netif esp_pm esp_timer esp_wifi esp_mm esp_mspi nvs_flash vfs lwip
+        esp_delta_ota microlink wireguard_lwip mooncake mooncake_log smooth_ui_toolkit
 )
 
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
@@ -117,7 +123,7 @@ if(MOSAICO_BOARD AND CONFIG_IDF_TARGET_ESP32S31)
     idf_build_get_property(spi_idf_path IDF_PATH)
     set(spi_original "${spi_dir}/src/gpspi/spi_master.c")
     set(spi_compat_script "${CMAKE_CURRENT_LIST_DIR}/../tools/mosaico_spi_master_compat.py")
-    set(spi_compat_dir "${CMAKE_CURRENT_BINARY_DIR}/spi-master-compat-idf61")
+    set(spi_compat_dir "${CMAKE_CURRENT_BINARY_DIR}/spi-master-compat")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
         "${spi_compat_script}" "${spi_original}")
     execute_process(COMMAND "${PYTHON}" "${spi_compat_script}"

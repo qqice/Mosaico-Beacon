@@ -35,6 +35,9 @@ jobs:
   mosaico:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      IDF_PY_BUILD_JOBS: "2"
+      CMAKE_BUILD_PARALLEL_LEVEL: "1"
     steps:
       - name: Check out source
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -42,16 +45,24 @@ jobs:
       - name: Fetch pinned source dependencies
         run: python3 fetch_repos.py
 
-      - name: Build S31 dual-v2 with ESP-IDF 6.1.1
-        uses: espressif/esp-idf-ci-action@e6f5c74232b1ccd4c97ed641f1e48553853f1fd5 # v1.2.0
+      - name: Check out pinned ESP-IDF 6.2
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
-          esp_idf_version: v6.1.1
-          target: esp32s31
-          path: boards/mosaico
-          command: >-
-            printf "%s\n" "CONFIG_PARTITION_TABLE_CUSTOM_FILENAME=\"partitions.ota6m.proposal.csv\""
-            "CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y" > /tmp/mosaico-dual-v2.defaults
-            && idf.py --preview "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;/tmp/mosaico-dual-v2.defaults" build
+          repository: espressif/esp-idf
+          ref: 528030656a8b10decb096b811a1bdd5ddc1eb4dd
+          submodules: recursive
+          path: esp-idf
+
+      - name: Install the pinned S31 toolchain
+        run: esp-idf/install.sh esp32s31
+
+      - name: Build S31 dual-v2 with ESP-IDF 6.2
+        run: |
+          . esp-idf/export.sh
+          printf '%s\n' 'CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.ota6m.proposal.csv"' \
+            'CONFIG_BOOTLOADER_APP_ROLLBACK=y' 'CONFIG_BOOTLOADER_APP_ROLLBACK_CONFIRM_BY_APP=y' \
+            > "$RUNNER_TEMP/mosaico-dual-v2.defaults"
+          idf.py -C boards/mosaico "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;$RUNNER_TEMP/mosaico-dual-v2.defaults" build
 
       - name: Run host regression tests
         run: |
