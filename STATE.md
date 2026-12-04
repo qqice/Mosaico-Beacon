@@ -2,7 +2,7 @@
 
 ## 1. 项目目标与技术栈
 ESP-Mosaico（ESP32-S31）硬件监看 Codex、Antigravity 额度、历史和会话；当前固件入口仅 `boards/mosaico/`。
-固件使用 ESP-IDF 6.1、C/C++ 和 LVGL；主机额度与 OTA 服务使用 Python，设备经 LAN/Tailscale 读取。
+此迁移分支使用 ESP-IDF 6.2、C/C++ 和 LVGL；生产 R96 仍为 6.1 系列。主机额度与 OTA 服务使用 Python，设备经 LAN/Tailscale 读取。
 
 ## 2. 核心模块地图
 - `boards/mosaico/`：S31 入口、分区布局、默认 Kconfig 与组件锁文件。
@@ -45,13 +45,13 @@ python3 -m unittest discover -s tools -p test_mosaico_settings_console.py
 
 ## 5. 已知坑点与当前阻塞项
 - `.worktreeinclude` 无复制条目；上述最小验证只需本机 Python/pyserial 和可发现的 C++17 工具链。
-- 完整构建用 ESP-IDF 6.1.1；每个 Worktree 用 `fetch_repos.py` 按 `repos.json` 重建忽略的 `components/` 依赖，IDF 生成 `managed_components/`、`sdkconfig` 和构建输出。
+- Phase A 仅离线：双 32 行 CO5300 RGB565 条带（单次 30,720 B），6.2 SPI 兼容 TU 按队列所有权与成功状态清理。Factory/dual-v2 构建与审计见 `.artifacts/mosaico/idf62-migration/verification.txt`；未上板、发布或合入 main。
 - Mac 生产配置、AGY 快照、钥匙串与 OTA 签名材料不复制；独立联调按 `docs/macos-service.md`、`docs/antigravity-quota.md` 另行配置。
 - macmini 已启用主动刷新及方案 B；生产恢复以本轮部署验收为准，真实 5h 跨界长期运行和 Chat/ACP 覆盖仍待验证。
 - MicroLink 迁移验证：75 项中 72 通过，3 项旧基线夹具失败已对照复现（DERP event trace 两项、Tailnet startup budget 一项）；不修改它们。
 
 ## 6. S31 OTA 构建与恢复
-- macmini 使用 ESP-IDF `v6.1.1`（`source "$HOME/.espressif/tools/activate_idf_051e4c4.sh"`）、RISC-V GCC 15.2.0；`python3 fetch_repos.py` 校验固定依赖。S31 双槽使用 `partitions.ota6m.proposal.csv` 并启用 `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`。
+- 构建入口 `boards/mosaico/`：`python3 fetch_repos.py`；ESP-IDF `528030656a8b10decb096b811a1bdd5ddc1eb4dd` / RISC-V GCC 16.1，`IDF_PY_BUILD_JOBS=2 CMAKE_BUILD_PARALLEL_LEVEL=1`。Factory 默认不回滚；dual-v2 叠加 `partitions.ota6m.proposal.csv`、`CONFIG_BOOTLOADER_APP_ROLLBACK=y`、`CONFIG_BOOTLOADER_APP_ROLLBACK_CONFIRM_BY_APP=y`；两者均保留 PSRAM XIP。
 - OTA 顺序复用 HTTP 连接，断连后按原三次尝试上限重拉同一分块；`6db083c` 的 148 项单测（含 5 项 localhost TCP 用例）及 S31 完整构建已通过。勿使用整套 `flash_args` 做应用 OTA。
 - USB CDC：`python3 tools/mosaico_ota_update.py --port COM12`；maintenance 加 `--maintenance-sha <SHA256> --expected-version <版本>`；`--log <新文件>` 可选且独占写入。UART 不给板供电。
 - 旧 GSJ2/GSJ3/GCT1/GCC1 只读识别；`debug gauge-legacy-recovery restore CONFIRM` 仅 CDC 单次恢复可信旧记录。GCC1 必须与 GCT1 配对，损坏或未知时保持阻断。
