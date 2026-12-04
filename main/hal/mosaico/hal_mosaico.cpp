@@ -64,6 +64,7 @@
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_interface.h"
+#include "mosaico_display_strip.h"
 #include "esp_lcd_touch_cst9217.h"
 #include "esp_lvgl_port.h"
 #include "esp_log.h"
@@ -89,17 +90,24 @@
 
 namespace {
 constexpr char Tag[] = "HAL-Mosaico";
-constexpr int Resolution = 480;
-// Four strips per full screen instead of twelve. Two RGB565 PSRAM buffers
-// cost 150KiB more than the old 40-row setting; no full-page snapshot or
-// increased idle refresh rate. Keep the DMA transfer bound and LVGL coupled.
-constexpr int DisplayBufferRows = 120;
-static_assert(Resolution % DisplayBufferRows == 0 && DisplayBufferRows % 2 == 0);
+constexpr int Resolution = mosaico_display_strip::Resolution;
 // Matches the current CodexMicroView LockedBrightness without changing the
 // shared view or the S3 backend's brightness behavior.
 constexpr int WakeDimThreshold = 8;
 esp_lcd_panel_io_handle_t panel_io = nullptr;
 esp_lcd_panel_handle_t panel = nullptr;
+decltype(esp_lcd_panel_t::draw_bitmap) co5300_draw_bitmap = nullptr;
+
+esp_err_t checked_draw_bitmap(esp_lcd_panel_t* self, int x0, int y0, int x1, int y1, const void* pixels)
+{
+    // An oversized submission would select SPI2 automatic SCT in IDF 6.2.
+    // Fail even in release builds rather than leave LVGL waiting for a DMA callback.
+    if (!mosaico_display_strip::fits(x0, y0, x1, y1)) {
+        ESP_LOGE(Tag, "Invalid CO5300 draw window (%d,%d)-(%d,%d)", x0, y0, x1, y1);
+        abort();
+    }
+    return co5300_draw_bitmap(self, x0, y0, x1, y1, pixels);
+}
 esp_lcd_touch_handle_t touch = nullptr;
 #if CONFIG_MOSAICO_CST_SLEEP_TRIAL && CONFIG_IDF_TARGET_ESP32S31
 i2c_master_dev_handle_t touch_control = nullptr; // One app-owned control adapter, same existing bus/address.
@@ -3204,18 +3212,16 @@ void Hal::ioe_speaker_enable(bool) {} // No unverified amplifier GPIO writes.
 void Hal::display_init()
 {
     // Same values as CO5300_PANEL_BUS_QSPI_CONFIG, but C++ aggregate
-    // designator order differs from the IDF 6.1 spi_bus_config_t layout.
+    // designator order differs from the SPI bus config layout.
     spi_bus_config_t spi{};
     spi.sclk_io_num = 44;
     spi.data0_io_num = 36;
     spi.data1_io_num = 51;
     spi.data2_io_num = 35;
     spi.data3_io_num = 9;
-    // S31's per-transaction bit-length cap splits a color strip into several
-    // queued transfers. Reserve extra DMA descriptors for those split tails;
-    // this allocates descriptors, not another pixel buffer. The LCD driver
-    // still obtains/caps each transaction via spi_bus_get_max_transaction_len.
-    spi.max_transfer_sz = Resolution * DisplayBufferRows * 4;
+    // One 30,720 B RGB565 strip per submission; driver descriptor
+    // rounding is not the SCT guard. Two LVGL PSRAM buffers total 61,440 B.
+    spi.max_transfer_sz = mosaico_display_strip::BufferBytes;
     ESP_ERROR_CHECK(spi_bus_initialize(SPI2_HOST, &spi, SPI_DMA_CH_AUTO));
     esp_lcd_panel_io_spi_config_t io{};
     io.cs_gpio_num = GPIO_NUM_50;
@@ -3250,6 +3256,8 @@ void Hal::display_init()
     config.bits_per_pixel = 16;
     config.vendor_config = &vendor;
     ESP_ERROR_CHECK(esp_lcd_new_panel_co5300(panel_io, &config, &panel));
+    co5300_draw_bitmap = panel->draw_bitmap;
+    panel->draw_bitmap = checked_draw_bitmap;
     ESP_ERROR_CHECK(esp_lcd_panel_reset(panel));
     ESP_ERROR_CHECK(esp_lcd_panel_init(panel));
     ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(panel, false));
@@ -3459,7 +3467,7 @@ void Hal::lvgl_init()
     rotation_control.mirror = checked_mirror;
     rotation_result.reset();
     disp_config.control_handle = &rotation_control;
-    disp_config.buffer_size = Resolution * DisplayBufferRows;
+    disp_config.buffer_size = Resolution * mosaico_display_strip::Rows;
     disp_config.double_buffer = true;
     disp_config.hres = Resolution;
     disp_config.vres = Resolution;
