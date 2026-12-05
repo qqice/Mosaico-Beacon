@@ -22,11 +22,15 @@
 #include <esp_private/usb_phy.h>
 #endif
 extern void mosaico_idle_usb_notify(void); // Existing app_main owner, task context.
-static atomic_bool wakeup_ready;
+static atomic_bool wakeup_ready, download_requested;
+#if CONFIG_IDF_TARGET_ESP32S31 && SOC_PM_SUPPORT_USB_WAKEUP && SOC_PM_SUPPORT_CNNT_PD
+// Serialize the idle hint with recovery's one-way PHY handoff.
+static portMUX_TYPE phy_hint_lock = portMUX_INITIALIZER_UNLOCKED;
+#endif
 static atomic_int wakeup_error;
 static atomic_uint mounts, unmounts, suspends, resumes, rx_events;
 // Callback generation is never cleared by the service: events racing an arm
-// remain pending and fail the sleep gate closed. Only app_main owns PHY calls.
+// remain pending and fail the sleep gate closed.
 static atomic_uint bridge_requested = 1, bridge_serviced;
 static atomic_bool phy_hint_requested, cnnt_on_configured;
 static atomic_uint hint_arms, wake_clears;
@@ -40,6 +44,11 @@ void mosaico_console_usb_service_sleep(void)
 {
 #if CONFIG_IDF_TARGET_ESP32S31 && SOC_PM_SUPPORT_USB_WAKEUP && SOC_PM_SUPPORT_CNNT_PD
     if (!atomic_load(&wakeup_ready)) return;
+    portENTER_CRITICAL(&phy_hint_lock);
+    if (atomic_load(&download_requested)) {
+        portEXIT_CRITICAL(&phy_hint_lock);
+        return;
+    }
     const unsigned generation = atomic_load(&bridge_requested);
     // Also clear a previous idle arm on every main-loop return (including
     // non-USB wake). This is an LP wake hint, not TinyUSB suspend state.
@@ -59,10 +68,12 @@ void mosaico_console_usb_service_sleep(void)
             atomic_store(&phy_hint_requested, false);
             usb_phy_clear_otg_wakeup_status();
             atomic_fetch_add(&wake_clears, 1);
+            portEXIT_CRITICAL(&phy_hint_lock);
             return;
         }
     }
     atomic_store(&bridge_serviced, generation);
+    portEXIT_CRITICAL(&phy_hint_lock);
 #endif
 }
 static void suspended_event(void) { atomic_fetch_add(&suspends, 1); bridge_event(); }
@@ -123,19 +134,19 @@ mosaico_usb_snapshot_t mosaico_console_usb_snapshot(void)
     s.wakeup_error = atomic_load(&wakeup_error);
     // Fail closed until boot-scoped public wake setup succeeds, even detached.
     // Enumeration traffic precedes mount; connected is not power proof.
-    s.sleep_safe = s.wakeup_ready && s.phy_hint_requested && !s.bridge_pending && !s.service_active;
+    s.sleep_safe = !atomic_load(&download_requested) && s.wakeup_ready && s.phy_hint_requested && !s.bridge_pending && !s.service_active;
     s.mounts = atomic_load(&mounts); s.unmounts = atomic_load(&unmounts);
     s.suspends = atomic_load(&suspends); s.resumes = atomic_load(&resumes);
     s.rx_events = atomic_load(&rx_events);
     return s;
 }
-static atomic_bool download_requested;
 static TaskHandle_t recovery_task;
 static void coding_changed(int interface, cdcacm_event_t *event)
 {
     (void)interface;
     if (event->line_coding_changed_data.p_line_coding->bit_rate == 1200) {
         atomic_store(&download_requested, true);
+        bridge_event();
         xTaskNotifyGive(recovery_task);
     } else {
         mosaico_idle_usb_notify();
@@ -146,6 +157,17 @@ static void recovery_watch(void *arg)
     (void)arg;
     for (;;) {
         if (atomic_load(&download_requested)) {
+#if CONFIG_IDF_TARGET_ESP32S31 && SOC_PM_SUPPORT_USB_WAKEUP && SOC_PM_SUPPORT_CNNT_PD
+            portENTER_CRITICAL(&phy_hint_lock);
+            usb_phy_set_otg_suspend_state(false);
+            atomic_store(&phy_hint_requested, false);
+            usb_phy_clear_otg_wakeup_status();
+            atomic_fetch_add(&wake_clears, 1);
+            portEXIT_CRITICAL(&phy_hint_lock);
+#endif
+            // Release the host link before ROM enumerates with its own PID.
+            tud_disconnect();
+            vTaskDelay(pdMS_TO_TICKS(100));
             REG_SET_BIT(LP_SYSTEM_REG_SYS_CTRL_REG, LP_SYSTEM_REG_FORCE_DOWNLOAD_BOOT);
             esp_restart();
         }

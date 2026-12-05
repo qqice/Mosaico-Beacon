@@ -1,6 +1,6 @@
 """Offline USB scheduling checks; not detach, PM, or current acceptance."""
 from pathlib import Path
-import re, subprocess, tempfile, unittest
+import re, shutil, subprocess, tempfile, unittest
 R = Path(__file__).resolve().parents[1]
 C = sorted(Path('C:/Espressif/tools/riscv32-esp-elf').glob('*/riscv32-esp-elf/bin/riscv32-esp-elf-gcc.exe'))
 
@@ -13,6 +13,10 @@ class UsbIdleTests(unittest.TestCase):
 #include <stdint.h>
 #include <stdbool.h>
 typedef void* TaskHandle_t;
+typedef int portMUX_TYPE;
+#define portMUX_INITIALIZER_UNLOCKED 0
+#define portENTER_CRITICAL(lock) (void)(lock)
+#define portEXIT_CRITICAL(lock) (void)(lock)
 typedef struct { struct { struct { unsigned bit_rate; } *p_line_coding; } line_coding_changed_data; } cdcacm_event_t;
 typedef struct { int id; } tinyusb_event_t;
 enum { TINYUSB_EVENT_ATTACHED, TINYUSB_EVENT_DETACHED, TINYUSB_EVENT_SUSPENDED, TINYUSB_EVENT_RESUMED };
@@ -36,7 +40,7 @@ int esp_sleep_enable_usb_wakeup(void), esp_sleep_pd_config(int,int);
 void usb_phy_set_otg_suspend_state(bool), usb_phy_clear_otg_wakeup_status(void);
 #define TINYUSB_CDC_ACM_0 0
 #define REG_SET_BIT(a,b) (void)0
-bool tud_mounted(void), tud_connected(void), tud_suspended(void);
+bool tud_mounted(void), tud_connected(void), tud_suspended(void), tud_disconnect(void);
 void esp_restart(void), xTaskNotifyGive(TaskHandle_t), vTaskDelay(unsigned);
 unsigned ulTaskNotifyTake(int,unsigned);
 int xTaskCreate(void (*)(void*),const char*,unsigned,void*,int,TaskHandle_t*);
@@ -72,7 +76,7 @@ int tinyusb_console_init(int), esp_reset_reason(void);
 struct Harness {
  StandbySleep::Model model=StandbySleep::initialModel(true,true);
  bool mounted=false,connected=false,suspended=false,wakeup_ready=true;
- bool phy_hint_requested=true,cnnt_on_configured=true;
+ bool phy_hint_requested=true,cnnt_on_configured=true,download_requested=false;
  int cnnt_error=0; unsigned bridge_requested=0,bridge_serviced=0,hint_arms=0,wake_clears=0;
  int wakeup_error=0;unsigned mounts=0,unmounts=0,suspends=0,resumes=0,rx_events=0;
  bool wanted=true,applied=true,ready=true,fatal=false,initialized=true,bleActive=false,held=false;
@@ -124,7 +128,10 @@ static_assert(cases(),"actual USB snapshot and StandbySleep gate/recovery lifecy
 #define atomic_fetch_add(p,v) (*(p)+=(v))
 struct Harness {
  bool mounted=false,connected=false,suspended=false,wakeup_ready=false;
- bool phy_hint_requested=false,cnnt_on_configured=false,hw_hint=false;
+ bool phy_hint_requested=false,cnnt_on_configured=false,hw_hint=false,download_requested=false;
+ int phy_hint_lock=0;
+ constexpr void portENTER_CRITICAL(int* lock){++*lock;}
+ constexpr void portEXIT_CRITICAL(int* lock){--*lock;}
  unsigned bridge_requested=1,bridge_serviced=0,hint_arms=0,wake_clears=0;
  unsigned mounts=0,unmounts=0,suspends=0,resumes=0,rx_events=0;
  int wakeup_error=0,cnnt_error=0,race=0;
@@ -160,11 +167,61 @@ constexpr bool cases(){
  h.race=1;h.mosaico_console_usb_service_sleep();if(h.safe()||h.hw_hint)return false;
  h.mosaico_console_usb_service_sleep();if(!h.safe())return false;
  h.race=2;h.mosaico_console_usb_service_sleep();if(h.safe()||h.hw_hint)return false;
- h.connected=false;h.wakeup_ready=false;h.mosaico_console_usb_service_sleep();return !h.safe();
+ h.connected=false;h.mosaico_console_usb_service_sleep();if(!h.safe()||h.phy_hint_lock)return false;
+ // Recovery wins even once tud_disconnect makes the link look idle.
+ h.download_requested=true;h.hw_hint=false;const auto arms=h.hint_arms;
+ h.mosaico_console_usb_service_sleep();if(h.safe()||h.hw_hint||h.hint_arms!=arms||h.phy_hint_lock)return false;
+ h.download_requested=false;h.wakeup_ready=false;h.mosaico_console_usb_service_sleep();return !h.safe();
 }
 static_assert(cases(),"actual PHY owner transition and arm rollback contract");
 '''
         StandbySleepTests().compile(code, 'usb-bridge-transitions')
+
+    def test_recovery_disarms_before_detach_and_waits_before_restart(self):
+        from tools.test_standby_sleep import function
+        usb = (R/'main/hal/mosaico/usb_console.c').read_text()
+        watch = function(usb, 'static void recovery_watch(')
+        code = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdlib.h>
+#define CONFIG_IDF_TARGET_ESP32S31 1
+#define SOC_PM_SUPPORT_USB_WAKEUP 1
+#define SOC_PM_SUPPORT_CNNT_PD 1
+#define pdTRUE 1
+#define portMAX_DELAY 0xffffffffU
+#define pdMS_TO_TICKS(x) (x)
+static bool download_requested, phy_hint_requested = true;
+static unsigned wake_clears, step, phy_hint_lock;
+#define atomic_load(p) (*(p))
+#define atomic_store(p,v) (*(p)=(v))
+#define atomic_fetch_add(p,v) (*(p)+=(v))
+#define portENTER_CRITICAL(p) (++*(p))
+#define portEXIT_CRITICAL(p) (--*(p))
+#define REG_SET_BIT(r,b) do { assert(step++ == 5); } while (0)
+static void ulTaskNotifyTake(int clear, unsigned wait) {
+    assert(step++ == 0 && clear && wait == portMAX_DELAY);
+    download_requested = true;
+}
+static void usb_phy_set_otg_suspend_state(bool value) {
+    assert(step++ == 1 && !value && phy_hint_lock);
+}
+static void usb_phy_clear_otg_wakeup_status(void) {
+    assert(step++ == 2 && !phy_hint_requested && phy_hint_lock);
+}
+static void tud_disconnect(void) {
+    assert(step++ == 3 && !phy_hint_lock && wake_clears == 1);
+}
+static void vTaskDelay(unsigned ticks) { assert(step++ == 4 && ticks == 100); }
+static _Noreturn void esp_restart(void) { assert(step == 6); exit(0); }
+''' + watch + '\nint main(void) { recovery_watch(0); }\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp)/'recovery.c'
+            exe = Path(tmp)/'recovery'
+            src.write_text(code)
+            subprocess.run([shutil.which('cc') or 'cc', '-std=c11', '-Wall', '-Werror',
+                            str(src), '-o', str(exe)], check=True)
+            subprocess.run([str(exe)], check=True, timeout=3)
 
     def test_task_activity_and_public_wake_setup(self):
         from tools.test_standby_sleep import function
