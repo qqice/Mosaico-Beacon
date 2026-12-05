@@ -24,6 +24,7 @@
     {
         "url": "https://github.com/qqice/microlink.git",
         "path": "components/microlink-source",
-        "commit": "c0d9ef6922e54a591a43c38f5cf6254ccf88ac0c"
+        "commit": "c0d9ef6922e54a591a43c38f5cf6254ccf88ac0c",
+        "patch": "patches/microlink-s31-hp-stack.patch"
     }
 ]

@@ -1,0 +1,242 @@
+diff --git a/components/microlink/include/microlink_internal.h b/components/microlink/include/microlink_internal.h
+index ab9fe4e..be822c5 100644
+--- a/components/microlink/include/microlink_internal.h
++++ b/components/microlink/include/microlink_internal.h
+@@ -48,7 +48,13 @@ void ml_derp_stack_note_running(const void *marker);
+  * ========================================================================== */
+ 
+ /* Task configuration */
++#if CONFIG_IDF_TARGET_ESP32S31
++#define ML_TASK_NET_IO_STACK    (4 * 1024)
++#define ML_TASK_COORD_STACK     (8 * 1024)
++#else
+ #define ML_TASK_NET_IO_STACK    (8 * 1024)
++#define ML_TASK_COORD_STACK     (12 * 1024)
++#endif
+ #define ML_TASK_NET_IO_PRIO     7
+ #define ML_TASK_NET_IO_CORE     0
+ 
+@@ -56,7 +62,6 @@ void ml_derp_stack_note_running(const void *marker);
+ #define ML_TASK_DERP_TX_PRIO    5
+ #define ML_TASK_DERP_TX_CORE    0
+ 
+-#define ML_TASK_COORD_STACK     (12 * 1024)
+ #define ML_TASK_COORD_PRIO      5
+ #define ML_TASK_COORD_CORE      1
+ 
+@@ -190,6 +195,14 @@ typedef struct {
+ #define ML_EVT_DERP_TX_EXITED        BIT10
+ #define ML_EVT_COORD_EXITED          BIT11
+ #define ML_EVT_WG_MGR_EXITED         BIT12
++#if CONFIG_IDF_TARGET_ESP32S31
++#define ML_EVT_WG_CLEANUP_FAILED     BIT13
++/* Publish after the last use of ml. Keep the handle for the stop owner. */
++static inline void ml_task_park(EventGroupHandle_t events, EventBits_t bits) {
++    xEventGroupSetBits(events, bits);
++    for (;;) vTaskSuspend(NULL);
++}
++#endif
+ #define ML_EVT_TASK_EXITED_MASK      (ML_EVT_NET_IO_EXITED | ML_EVT_DERP_TX_EXITED | ML_EVT_COORD_EXITED | ML_EVT_WG_MGR_EXITED)
+ 
+ /* ============================================================================
+diff --git a/components/microlink/src/microlink.c b/components/microlink/src/microlink.c
+index 1dd73f6..0ce3eef 100644
+--- a/components/microlink/src/microlink.c
++++ b/components/microlink/src/microlink.c
+@@ -389,6 +389,9 @@ esp_err_t microlink_start(microlink_t *ml) {
+     xEventGroupClearBits(ml->events, ML_EVT_SHUTDOWN_REQUEST | ML_EVT_TASK_EXITED_MASK |
+                                          ML_EVT_COORD_REGISTERED | ML_EVT_DERP_CONNECTED | ML_EVT_WG_READY |
+                                          ML_EVT_DERP_CONNECT_REQ | ML_EVT_DERP_RECONNECT);
++#if CONFIG_IDF_TARGET_ESP32S31
++    xEventGroupClearBits(ml->events, ML_EVT_WG_CLEANUP_FAILED);
++#endif
+     ml->lifecycle_expected = 0;
+     drain_derp_queue(ml->derp_tx_queue);
+     drain_packet_queue(ml->disco_rx_queue);
+@@ -462,32 +465,61 @@ skip_bsd_socket:
+ 
+     /* Create tasks */
+     BaseType_t ret;
++#if CONFIG_IDF_TARGET_ESP32S31
++    /* Reserve DERP in RTC before the HP-stack tasks can start. */
++    ret = create_derp_task(ml);
++    if (ret != pdPASS) {
++        ESP_LOGE(TAG, "Failed to create derp_tx task");
++        goto start_failure;
++    }
++    ml->lifecycle_expected |= ML_EVT_DERP_TX_EXITED;
++#endif
+ 
++#if CONFIG_IDF_TARGET_ESP32S31
++    ret = xTaskCreatePinnedToCoreWithCaps(ml_net_io_task, "ml_net_io", ML_TASK_NET_IO_STACK,
++        ml, ML_TASK_NET_IO_PRIO, &ml->net_io_task, ML_TASK_NET_IO_CORE,
++        MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT | MALLOC_CAP_DMA);
++#else
+     ret = xTaskCreatePinnedToCore(ml_net_io_task, "ml_net_io", ML_TASK_NET_IO_STACK,
+                                    ml, ML_TASK_NET_IO_PRIO, &ml->net_io_task, ML_TASK_NET_IO_CORE);
++#endif
+     if (ret != pdPASS) {
+         ESP_LOGE(TAG, "Failed to create net_io task");
+         goto start_failure;
+     }
+     ml->lifecycle_expected |= ML_EVT_NET_IO_EXITED;
+ 
++#if !CONFIG_IDF_TARGET_ESP32S31
+     ret = create_derp_task(ml);
+     if (ret != pdPASS) {
+         ESP_LOGE(TAG, "Failed to create derp_tx task");
+         goto start_failure;
+     }
+     ml->lifecycle_expected |= ML_EVT_DERP_TX_EXITED;
++#endif
+ 
++#if CONFIG_IDF_TARGET_ESP32S31
++    ret = xTaskCreatePinnedToCoreWithCaps(ml_coord_task, "ml_coord", ML_TASK_COORD_STACK,
++        ml, ML_TASK_COORD_PRIO, &ml->coord_task, ML_TASK_COORD_CORE,
++        MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT | MALLOC_CAP_DMA);
++#else
+     ret = xTaskCreatePinnedToCore(ml_coord_task, "ml_coord", ML_TASK_COORD_STACK,
+                                    ml, ML_TASK_COORD_PRIO, &ml->coord_task, ML_TASK_COORD_CORE);
++#endif
+     if (ret != pdPASS) {
+         ESP_LOGE(TAG, "Failed to create coord task");
+         goto start_failure;
+     }
+     ml->lifecycle_expected |= ML_EVT_COORD_EXITED;
+ 
++#if CONFIG_IDF_TARGET_ESP32S31
++    ret = xTaskCreatePinnedToCoreWithCaps(ml_wg_mgr_task, "ml_wg_mgr", ML_TASK_WG_MGR_STACK,
++        ml, ML_TASK_WG_MGR_PRIO, &ml->wg_mgr_task, ML_TASK_WG_MGR_CORE,
++        MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT | MALLOC_CAP_DMA);
++#else
+     ret = xTaskCreatePinnedToCore(ml_wg_mgr_task, "ml_wg_mgr", ML_TASK_WG_MGR_STACK,
+                                    ml, ML_TASK_WG_MGR_PRIO, &ml->wg_mgr_task, ML_TASK_WG_MGR_CORE);
++#endif
+     if (ret != pdPASS) {
+         ESP_LOGE(TAG, "Failed to create wg_mgr task");
+         goto start_failure;
+@@ -632,7 +664,12 @@ esp_err_t microlink_stop(microlink_t *ml) {
+     if (ml->stun_sock >= 0) shutdown(ml->stun_sock, SHUT_RDWR);
+     if (ml->stun_sock6 >= 0) shutdown(ml->stun_sock6, SHUT_RDWR);
+ 
+-    const EventBits_t exited = xEventGroupWaitBits(ml->events, ml->lifecycle_expected,
++    const EventBits_t exited =
++#if CONFIG_IDF_TARGET_ESP32S31
++        /* DERP creation can fail before any task has an exit bit. */
++        ml->lifecycle_expected == 0 ? 0 :
++#endif
++        xEventGroupWaitBits(ml->events, ml->lifecycle_expected,
+                                                      pdFALSE, pdTRUE, pdMS_TO_TICKS(ML_STOP_TIMEOUT_MS));
+     if ((exited & ml->lifecycle_expected) != ml->lifecycle_expected) {
+         ESP_LOGE(TAG, "Stop timed out waiting for task cleanup");
+@@ -640,8 +677,13 @@ esp_err_t microlink_stop(microlink_t *ml) {
+     }
+ 
+ #if CONFIG_IDF_TARGET_ESP32S31
+-    /* All owners finished cleanup. External caps delete synchronously suspends
+-     * the parked DERP task and frees its stack/TCB without a cleanup allocation. */
++    /* Stop stack-watermark readers before releasing the joined handles. */
++    if (ml->config_httpd) ml_config_httpd_stop(ml->config_httpd);
++
++    /* External delete suspends each parked task and frees its stack/TCB. */
++    if (ml->net_io_task) vTaskDeleteWithCaps(ml->net_io_task);
++    if (ml->coord_task) vTaskDeleteWithCaps(ml->coord_task);
++    if (ml->wg_mgr_task) vTaskDeleteWithCaps(ml->wg_mgr_task);
+     if (ml->derp_tx_task) {
+         vTaskDeleteWithCaps(ml->derp_tx_task);
+         ml->derp_tx_task = NULL;
+@@ -655,10 +697,16 @@ esp_err_t microlink_stop(microlink_t *ml) {
+     ml->coord_task = NULL;
+     ml->wg_mgr_task = NULL;
+ 
++#if CONFIG_IDF_TARGET_ESP32S31
++    /* A failed WG callback leaves network-owned resources live, not task-owned
++     * stacks. Keep stop/destroy fail-closed after reclaiming the joined tasks. */
++    if (exited & ML_EVT_WG_CLEANUP_FAILED) return ESP_ERR_TIMEOUT;
++#else
+     /* Stop HTTP config server */
+     if (ml->config_httpd) {
+         ml_config_httpd_stop(ml->config_httpd);
+     }
++#endif
+ 
+     /* Clean up zero-copy PCB if active */
+ #ifdef CONFIG_ML_ZERO_COPY_WG
+diff --git a/components/microlink/src/ml_coord.c b/components/microlink/src/ml_coord.c
+index a0c69fa..d4c6082 100644
+--- a/components/microlink/src/ml_coord.c
++++ b/components/microlink/src/ml_coord.c
+@@ -2807,10 +2807,15 @@ cleanup:
+     }
+     memset(&noise, 0, sizeof(noise));
+ 
++#if CONFIG_IDF_TARGET_ESP32S31
++    ESP_LOGI(TAG, "Coord task exiting");
++    ml_task_park(ml->events, ML_EVT_COORD_EXITED);
++#else
+     ml->coord_task = NULL;
+     xEventGroupSetBits(ml->events, ML_EVT_COORD_EXITED);
+     ESP_LOGI(TAG, "Coord task exiting");
+     vTaskDelete(NULL);
++#endif
+ }
+ 
+ esp_err_t ml_derp_patch_selftest(void) {
+diff --git a/components/microlink/src/ml_net_io.c b/components/microlink/src/ml_net_io.c
+index 6da6446..1bbc518 100644
+--- a/components/microlink/src/ml_net_io.c
++++ b/components/microlink/src/ml_net_io.c
+@@ -208,8 +208,13 @@ void ml_net_io_task(void *arg) {
+         }
+     }
+ 
++#if CONFIG_IDF_TARGET_ESP32S31
++    ESP_LOGI(TAG, "Net I/O task exiting");
++    ml_task_park(ml->events, ML_EVT_NET_IO_EXITED);
++#else
+     ml->net_io_task = NULL;
+     xEventGroupSetBits(ml->events, ML_EVT_NET_IO_EXITED);
+     ESP_LOGI(TAG, "Net I/O task exiting");
+     vTaskDelete(NULL);
++#endif
+ }
+diff --git a/components/microlink/src/ml_wg_mgr.c b/components/microlink/src/ml_wg_mgr.c
+index ba784d2..b79a773 100644
+--- a/components/microlink/src/ml_wg_mgr.c
++++ b/components/microlink/src/ml_wg_mgr.c
+@@ -1830,13 +1830,21 @@ cleanup:
+ #ifdef CONFIG_ML_ZERO_COPY_WG
+     if (ml_zerocopy_deinit(ml) != ESP_OK) {
+         ESP_LOGE(TAG, "Zero-copy cleanup callback could not be queued; retaining resources");
++#if CONFIG_IDF_TARGET_ESP32S31
++        ml_task_park(ml->events, ML_EVT_WG_MGR_EXITED | ML_EVT_WG_CLEANUP_FAILED);
++#else
+         vTaskDelete(NULL);
++#endif
+         return;
+     }
+ #endif
+     if (!wg_cleanup_interface(ml)) {
+         ESP_LOGE(TAG, "WG cleanup callback could not be queued; retaining resources");
++#if CONFIG_IDF_TARGET_ESP32S31
++        ml_task_park(ml->events, ML_EVT_WG_MGR_EXITED | ML_EVT_WG_CLEANUP_FAILED);
++#else
+         vTaskDelete(NULL);
++#endif
+         return;
+     }
+     for (int index = 0; index < ml->peer_count; ++index) {
+@@ -1849,8 +1857,13 @@ cleanup:
+     memset(pending_probes, 0, sizeof(pending_probes));
+     xEventGroupClearBits(ml->events, ML_EVT_WG_READY);
+ 
++#if CONFIG_IDF_TARGET_ESP32S31
++    ESP_LOGI(TAG, "WG Manager task exiting");
++    ml_task_park(ml->events, ML_EVT_WG_MGR_EXITED);
++#else
+     ml->wg_mgr_task = NULL;
+     xEventGroupSetBits(ml->events, ML_EVT_WG_MGR_EXITED);
+     ESP_LOGI(TAG, "WG Manager task exiting");
+     vTaskDelete(NULL);
++#endif
+ }

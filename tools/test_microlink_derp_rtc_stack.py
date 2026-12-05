@@ -6,8 +6,10 @@ No downloads, devices, shared build or SDK writes.
 from pathlib import Path
 import hashlib
 import json
+import os
 import re
 import subprocess
+import tempfile
 import unittest
 import test_microlink_peer_probe as rv32
 
@@ -38,18 +40,16 @@ typedef void* TaskHandle_t;typedef int EventGroupHandle_t;typedef int portMUX_TY
 #define ML_TASK_DERP_TX_STACK (14*1024)
 #define ML_TASK_DERP_TX_PRIO 5
 #define ML_TASK_DERP_TX_CORE 0
-#define ML_TASK_NET_IO_STACK (8*1024)
 #define ML_TASK_NET_IO_PRIO 7
 #define ML_TASK_NET_IO_CORE 0
-#define ML_TASK_COORD_STACK (12*1024)
 #define ML_TASK_COORD_PRIO 5
 #define ML_TASK_COORD_CORE 1
-#define ML_TASK_WG_MGR_STACK (8*1024)
 #define ML_TASK_WG_MGR_PRIO 7
 #define ML_TASK_WG_MGR_CORE 1
 #define MALLOC_CAP_RTCRAM 1
 #define MALLOC_CAP_INTERNAL 2
 #define MALLOC_CAP_8BIT 4
+#define MALLOC_CAP_DMA 8
 #define ML_EVT_NET_IO_EXITED 1
 #define ML_EVT_DERP_TX_EXITED 2
 #define ML_EVT_COORD_EXITED 4
@@ -57,6 +57,7 @@ typedef void* TaskHandle_t;typedef int EventGroupHandle_t;typedef int portMUX_TY
 #define ML_EVT_SHUTDOWN_REQUEST 16
 #define ML_EVT_WIFI_CONNECTED 32
 #define ML_EVT_DERP_CONNECTED 64
+#define ML_EVT_WG_CLEANUP_FAILED 128
 #define ML_CMD_CONNECT 1
 #define ML_CMD_DISCONNECT 2
 #define DERP_FRAME_SEND_PACKET 1
@@ -72,10 +73,10 @@ struct microlink_t {int state;unsigned lifecycle_expected;int events,coord_cmd_q
  int coord_sock,disco_sock4,stun_sock,stun_sock6;int config_httpd;
  int derp_tx_queue,disco_rx_queue,wg_rx_queue,stun_rx_queue,peer_update_queue;
  struct {unsigned rx_header_have,rx_header_first_us;char rx_header[16];bool connected;int connected_region,sockfd,ssl,ssl_conf;} derp;};
-static int locks,bad,cap_calls,plain_calls,fail_plain,fail_cap_count,live_caps,joins,drains,waits;
+static int locks,bad,cap_calls,plain_calls,fail_plain,fail_cap_count,live_caps,joins,drains,waits,hp_calls,fail_hp;
 static int sequence,ssl_free_at,config_free_at,queue_free_at,exit_log_at,exited_at,parked_at,ordinary_deletes,pending;
 static bool timeout_wait,all_exited,marker_rtc;static unsigned cap_seen[2],stack_seen;
-static unsigned partial_bits;
+static unsigned partial_bits;static bool wg_cleanup_failed;
 static TaskHandle_t caller;static microlink_t ml;
 extern "C" void test_done();
 static void log_message(const char* fmt){if(fmt[0]=='D'&&fmt[5]=='I')exit_log_at=++sequence;}
@@ -86,23 +87,36 @@ static bool esp_ptr_in_rtc_dram_fast(const void*){return marker_rtc;}
 static bool esp_ptr_internal(const void*){return true;}
 static bool esp_ptr_dma_capable(const void*){return !marker_rtc;}
 static void ml_derp_tx_task(void*){}static void ml_net_io_task(void*){}static void ml_coord_task(void*){}static void ml_wg_mgr_task(void*){}
-static BaseType_t xTaskCreatePinnedToCoreWithCaps(void(*)(void*),const char*,unsigned bytes,void*,int prio,TaskHandle_t* h,int core,unsigned caps){
- if(locks||bytes!=14336||prio!=5||core!=0)++bad;cap_seen[cap_calls%2]=caps;++cap_calls;stack_seen=bytes;
- if(cap_calls<=fail_cap_count)return 0;*h=(void*)102;++live_caps;return pdPASS;}
+static BaseType_t xTaskCreatePinnedToCoreWithCaps(void(*task)(void*),const char*,unsigned bytes,void*,int prio,TaskHandle_t* h,int core,unsigned caps){
+ if(task==ml_derp_tx_task){
+  if(locks||bytes!=14336||prio!=5||core!=0||hp_calls%3)++bad;
+  cap_seen[cap_calls%2]=caps;++cap_calls;stack_seen=bytes;
+  if(cap_calls<=fail_cap_count)return 0;
+  *h=(void*)102;
+ }else{
+  ++hp_calls;
+  if(!cap_calls||caps!=14)++bad;
+  if(task==ml_net_io_task){if(bytes!=4096||prio!=7||core!=0)++bad;*h=(void*)101;}
+  else if(task==ml_coord_task){if(bytes!=8192||prio!=5||core!=1)++bad;*h=(void*)103;}
+  else if(task==ml_wg_mgr_task){if(bytes!=8192||prio!=7||core!=1)++bad;*h=(void*)104;}
+  else {++bad;return 0;}
+  if(fail_hp==(hp_calls-1)%3+1){*h=nullptr;return 0;}
+ }
+ ++live_caps;return pdPASS;}
 static BaseType_t xTaskCreatePinnedToCore(void(*)(void*),const char*,unsigned,void*,int,TaskHandle_t* h,int){++plain_calls;if(plain_calls==fail_plain)return 0;*h=(void*)(100+plain_calls);return pdPASS;}
 static TaskHandle_t xTaskGetCurrentTaskHandle(){return caller;}
 static void vTaskDeleteWithCaps(TaskHandle_t h){if(!h||h==caller||!all_exited||!live_caps)++bad;else --live_caps;++joins;}
 static void xEventGroupSetBits(int,unsigned bits){if(bits==ML_EVT_DERP_TX_EXITED)exited_at=++sequence;}
 static void xEventGroupClearBits(int,unsigned){}
-static unsigned xEventGroupWaitBits(int,unsigned expected,int,int,unsigned){++waits;all_exited=!timeout_wait;return timeout_wait?partial_bits:expected;}
+static unsigned xEventGroupWaitBits(int,unsigned expected,int,int,unsigned){++waits;if(CONFIG_IDF_TARGET_ESP32S31&&!expected)++bad;all_exited=!timeout_wait;return timeout_wait?partial_bits:(expected | (wg_cleanup_failed?ML_EVT_WG_CLEANUP_FAILED:0));}
 static void xQueueSend(int,void*,unsigned){}
 static int shutdown(int,int){return 0;}
 static void ml_close_sock(int){}
 static void ml_config_httpd_start(int,microlink_t*){}
 static void ml_config_httpd_stop(int){if(!all_exited)++bad;}
-static void drain_derp_queue(int){if(!all_exited)++bad;++drains;}
-static void drain_packet_queue(int){if(!all_exited)++bad;++drains;}
-static void drain_peer_queue(int){if(!all_exited)++bad;++drains;}
+static void drain_derp_queue(int){if(!all_exited&&waits)++bad;++drains;}
+static void drain_packet_queue(int){if(!all_exited&&waits)++bad;++drains;}
+static void drain_peer_queue(int){if(!all_exited&&waits)++bad;++drains;}
 static void wireguardif_derp_note(int,int,int,int,int,int){}
 static void wireguardif_tx_packet_note(int,void*,unsigned,int){}
 static void mbedtls_ssl_close_notify(int*){}
@@ -114,7 +128,7 @@ static void vTaskDelete(TaskHandle_t);
 '''
 
 CASES = r'''
-static void reset(){locks=bad=cap_calls=plain_calls=fail_plain=fail_cap_count=live_caps=joins=drains=waits=0;partial_bits=0;timeout_wait=all_exited=marker_rtc=false;caller=(void*)999;cap_seen[0]=cap_seen[1]=0;
+static void reset(){locks=bad=cap_calls=plain_calls=fail_plain=fail_cap_count=live_caps=joins=drains=waits=hp_calls=fail_hp=0;partial_bits=0;wg_cleanup_failed=false;timeout_wait=all_exited=marker_rtc=false;caller=(void*)999;cap_seen[0]=cap_seen[1]=0;
  ml={};ml.state=ML_STATE_WIFI_WAIT;ml.coord_sock=ml.disco_sock4=ml.stun_sock=ml.stun_sock6=ml.derp.sockfd=-1;ml.events=1;}
 static int run_case(int id){reset();
  if(id<3){fail_cap_count=id;auto r=create_derp_task(&ml);microlink_derp_stack_diag_t d;microlink_derp_stack_get_diagnostics(&d);
@@ -141,10 +155,14 @@ static int run_case(int id){reset();
   if(microlink_stop(&ml))return 13;
 #endif
   return bad?14:0;}
- if(id>=5&&id<=7){fail_plain=id-4;auto r=start_tasks(&ml);if(r!=ESP_FAIL||ml.lifecycle_expected||ml.derp_tx_task||live_caps||bad)return 15;return 0;}
+ if(id>=5&&id<=7){fail_plain=fail_hp=id-4;auto r=start_tasks(&ml);if(r!=ESP_FAIL||ml.lifecycle_expected||ml.derp_tx_task||live_caps||bad)return 15;
+#if CONFIG_IDF_TARGET_ESP32S31
+  if(joins!=id-4||plain_calls||hp_calls!=id-4)return 28;
+#endif
+  return 0;}
  if(id==8){for(int i=0;i<64;++i){ml.state=ML_STATE_WIFI_WAIT;if(start_tasks(&ml)||microlink_stop(&ml)||live_caps||ml.lifecycle_expected||bad)return 16;}
 #if CONFIG_IDF_TARGET_ESP32S31
-  if(joins!=64||cap_calls!=64)return 17;
+  if(joins!=64*4||cap_calls!=64||hp_calls!=64*3||plain_calls)return 17;
 #else
   if(joins||cap_calls)return 18;
 #endif
@@ -157,12 +175,12 @@ static int run_case(int id){reset();
   if(a.version!=1||a.requested_stack_bytes!=14336||locks||cap_calls||joins)return 20;return 0;}
  if(id==10){fail_cap_count=2;auto r=start_tasks(&ml);
 #if CONFIG_IDF_TARGET_ESP32S31
-  if(r!=ESP_FAIL||ml.lifecycle_expected||live_caps||drains!=5)return 21;
+  if(r!=ESP_FAIL||ml.lifecycle_expected||live_caps||waits||hp_calls||drains!=5)return 21;
 #else
   if(r||microlink_stop(&ml))return 22;
 #endif
   return bad?23:0;}
- if(id==11){fail_plain=3;timeout_wait=true;if(start_tasks(&ml)!=ESP_FAIL||!ml.lifecycle_expected||drains||joins)return 24;
+ if(id==11){fail_plain=fail_hp=3;timeout_wait=true;if(start_tasks(&ml)!=ESP_FAIL||!ml.lifecycle_expected||drains||joins)return 24;
   timeout_wait=false;if(microlink_stop(&ml)||live_caps||ml.lifecycle_expected||bad)return 25;return 0;}
  if(id==12){
 #if CONFIG_IDF_TARGET_ESP32S31
@@ -170,11 +188,20 @@ static int run_case(int id){reset();
   if(d.marker_rtc||!d.marker_internal||!d.marker_dma||d.marker_address!=(uintptr_t)&marker)return 26;
 #endif
   return locks?27:0;}
+ if(id==13){
+#if CONFIG_IDF_TARGET_ESP32S31
+  if(start_tasks(&ml))return 29;
+  wg_cleanup_failed=true;
+  if(microlink_stop(&ml)!=ESP_ERR_TIMEOUT||joins!=4||live_caps||drains||bad||!ml.lifecycle_expected)return 30;
+  if(ml.derp_tx_task||ml.coord_task||ml.net_io_task||ml.wg_mgr_task)return 31;
+  if(microlink_stop(&ml)!=ESP_ERR_TIMEOUT||joins!=4||drains)return 32;
+#endif
+  return 0;}
  return 99;}
-extern "C" {volatile int test_results[13]={};}
+extern "C" {volatile int test_results[14]={};}
 extern "C" __attribute__((noinline,used)) void test_done(){for(;;){asm volatile("");}}
 static void vTaskDelay(unsigned){}static void vTaskDelete(TaskHandle_t){}
-extern "C" void _start(){for(int i=0;i<13;++i)test_results[i]=run_case(i);test_done();}
+extern "C" void _start(){for(int i=0;i<14;++i)test_results[i]=run_case(i);test_done();}
 '''
 
 
@@ -199,7 +226,12 @@ def fixture(s31, exiting=False):
     # Hoist only the declaration in the harness; keep its assignment in place.
     start = 'static esp_err_t start_tasks(microlink_t* ml) {\nml_coord_cmd_t cmd;\n' + start[start.index('    /* Create tasks */'):]
     start = start.replace('ml_coord_cmd_t cmd = ML_CMD_CONNECT;', 'cmd = ML_CMD_CONNECT;')
-    prefix = f'#define CONFIG_IDF_TARGET_ESP32S31 {int(s31)}\n' + PREFIX + decl + helpers + stop + start
+    internal = (COMP/'include/microlink_internal.h').read_text(encoding='utf8')
+    task_config = internal.split('/* Task configuration */', 1)[1].split('/* Queue depths */', 1)[0]
+    # The fixture already defines priorities/cores for DERP and the other tasks.
+    task_config = '\n'.join(line for line in task_config.splitlines()
+                            if not re.search(r'_PRIO|_CORE|_DERP_TX_STACK', line)) + '\n'
+    prefix = f'#define CONFIG_IDF_TARGET_ESP32S31 {int(s31)}\n' + PREFIX + task_config + decl + helpers + stop + start
     if not exiting:
         return prefix + CASES
     disconnect = rv32.function(derp, 'void ml_derp_disconnect(')
@@ -224,7 +256,7 @@ def execute(s31, exiting=False):
     source = '\n'.join(production())
     try:
         rv32.fixture, rv32.RUN = lambda _: fixture(s31, exiting), RUN
-        result = rv32.execute(source, label, 1 if exiting else 13)
+        result = rv32.execute(source, label, 1 if exiting else 14)
         (RUN/(label+'-execution.log')).write_text(
             'Actual extracted create/stop/start-task statements or DERP disconnect/exit; mock RTOS/TLS/heap.\n'
             f'source_sha256={hashlib.sha256(source.encode()).hexdigest()}\n'
@@ -236,10 +268,10 @@ def execute(s31, exiting=False):
 
 class DerpRtcTests(unittest.TestCase):
     def test_s31_lifecycle(self):
-        self.assertEqual(execute(True), (0,)*13)
+        self.assertEqual(execute(True), (0,)*14)
 
     def test_legacy_lifecycle(self):
-        self.assertEqual(execute(False), (0,)*13)
+        self.assertEqual(execute(False), (0,)*14)
 
     def test_s31_cleanup_then_exited_then_park(self):
         self.assertEqual(execute(True, True), (0,))
@@ -266,11 +298,36 @@ class DerpRtcTests(unittest.TestCase):
         self.assertIn('if (microlink_stop(ml) != ESP_OK)', destroy)
         self.assertLess(destroy.index('return;\n    }'),destroy.index('vQueueDelete('))
 
+    def test_s31_all_caps_exit_paths_keep_handles_for_stop_owner(self):
+        source, derp = production()
+        internal = (COMP/'include/microlink_internal.h').read_text(encoding='utf8')
+        park = rv32.function(internal, 'static inline void ml_task_park(')
+        self.assertRegex(park, r'xEventGroupSetBits\(events, bits\);\s+for \(;;\) vTaskSuspend\(NULL\);')
+        self.assertNotIn('vTaskDelete', park)
+        caps_tasks = set(re.findall(r'xTaskCreatePinnedToCoreWithCaps\(ml_(\w+)_task,', source))
+        self.assertEqual(caps_tasks, {'net_io', 'derp_tx', 'coord', 'wg_mgr'})
+        stop = rv32.function(source, 'esp_err_t microlink_stop(')
+        for name in sorted(caps_tasks):
+            with self.subTest(task=name):
+                self.assertLess(stop.index('xEventGroupWaitBits('),
+                                stop.index(f'vTaskDeleteWithCaps(ml->{name}_task)'))
+                if name == 'derp_tx':  # DERP park and marker are covered above.
+                    continue
+                code = (COMP/f'src/ml_{name}.c').read_text(encoding='utf8')
+                task = rv32.function(code, f'void ml_{name}_task(')
+                exits = re.findall(
+                    r'#if CONFIG_IDF_TARGET_ESP32S31\n(.*?)#else\n(.*?)#endif', task, re.S)
+                s31_exits = [body for body, legacy in exits if 'vTaskDelete(NULL)' in legacy]
+                self.assertEqual(len(s31_exits), 3 if name == 'wg_mgr' else 1)
+                for body in s31_exits:
+                    self.assertIn(f'ml_task_park(ml->events, ML_EVT_{name.upper()}_EXITED', body)
+                    self.assertNotRegex(body, rf'vTaskDelete|ml->{name}_task\s*=')
+
     def test_fork_pin_matches_imported_tree(self):
         manifest = json.loads((ROOT / 'repos.json').read_text(encoding='utf-8'))
         dependency, = (entry for entry in manifest if ROOT / entry['path'] == REPO)
         self.assertEqual(dependency['url'], 'https://github.com/qqice/microlink.git')
-        self.assertNotIn('patch', dependency)
+        self.assertEqual(dependency['patch'], 'patches/microlink-s31-hp-stack.patch')
 
         git = ['git', '-C', str(REPO)]
         self.assertEqual(subprocess.check_output(
@@ -285,8 +342,19 @@ class DerpRtcTests(unittest.TestCase):
         self.assertEqual(subprocess.check_output(
             [*git, 'rev-parse', 'HEAD^{tree}'], text=True).strip(),
             'a169a1ea7b328d51c59c901cb8b5fe417150df95')
-        self.assertEqual(subprocess.check_output(
-            [*git, 'status', '--porcelain', '--untracked-files=all']), b'')
+        patch = str(ROOT / dependency['patch'])
+        subprocess.run([*git, 'apply', '--reverse', '--check', patch], check=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, GIT_INDEX_FILE=str(Path(tmp) / 'index'))
+            def index(*args):
+                return subprocess.check_output([*git, *args], env=env)
+            index('read-tree', 'HEAD')
+            index('apply', '--cached', '--check', patch)
+            index('apply', '--cached', patch)
+            self.assertEqual(index('diff', '--name-status', '--'), b'')
+            index('apply', '--cached', '--reverse', '--check', patch)
+            index('apply', '--cached', '--reverse', patch)
+            self.assertEqual(index('diff', '--cached', '--name-status', 'HEAD'), b'')
         self.assertEqual(subprocess.check_output([*git, 'ls-files', '--others', '-z']), b'')
 
 
